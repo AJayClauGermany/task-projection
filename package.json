@@ -1,0 +1,52 @@
+{
+	"name": "task-projection",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"license": "MPL-2.0",
+	"packageManager": "pnpm@10.28.0",
+	"engines": {
+		"node": ">=22.18"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"build:cloudflare": "DEPLOY_TARGET=cloudflare vite build",
+		"build:vercel": "DEPLOY_TARGET=vercel vite build",
+		"preview": "vite preview",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"test": "vitest run",
+		"check:queries": "node scripts/check-queries.ts"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-cloudflare": "^10.1.0",
+		"@sveltejs/adapter-vercel": "^7.0.5",
+		"@sveltejs/kit": "^3.7.0",
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"@types/node": "^22.20.8",
+		"cf": "^1.4.0",
+		"graphql": "^17.1.0",
+		"svelte": "^5.63.0",
+		"svelte-check": "^4.8.2",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.5",
+		"vitest": "^5.1.2"
+	},
+	"dependencies": {
+		"@svar-ui/svelte-core": "^2.6.3",
+		"@svar-ui/svelte-gantt": "^2.8.5",
+		"@svar-ui/svelte-grid": "^2.7.8",
+		"@svar-ui/svelte-kanban": "^2.7.0",
+		"idb": "^8.0.4"
+	},
+	"pnpm": {
+		"onlyBuiltDependencies": [
+			"esbuild",
+			"workerd"
+		]
+	}
+}
