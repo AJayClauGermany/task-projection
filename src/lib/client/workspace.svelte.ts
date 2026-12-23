@@ -3,9 +3,11 @@ import {
 	connectionId,
 	PROVIDERS,
 	type Collection,
+	type Comment,
 	type Connection,
 	type Key,
-	type Tables
+	type Tables,
+	type WorkItem
 } from '../model.ts';
 import { openSource } from '../sources/index.ts';
 import { RateLimitError, SignedOutError, type Batch, type TaskSource } from '../sources/types.ts';
@@ -37,7 +39,8 @@ const emptyTables = (): Tables => ({
 	runs: new Map(),
 	people: new Map(),
 	teams: new Map(),
-	projects: new Map()
+	projects: new Map(),
+	milestones: new Map()
 });
 
 /** All connected providers merged into one in-memory copy, kept fresh in the background. */
@@ -87,6 +90,12 @@ export class Workspace {
 		};
 	}
 
+	/** The conversation on an item. Straight from its provider, since only open items need it. */
+	async comments(item: WorkItem): Promise<Comment[]> {
+		const feed = this.#feeds.find(({ source }) => source.connection.provider === item.provider);
+		return feed ? feed.source.comments(item.key) : [];
+	}
+
 	async #open() {
 		const feeds: Feed[] = [];
 		for (const connection of this.connections) {
@@ -134,17 +143,31 @@ export class Workspace {
 		const before = this.problems.filter((problem) => problem.connection === connection);
 		if (before.some((problem) => problem.signedOut) || Date.now() < feed.pausedUntil) return before;
 		try {
-			return (await this.#pull(feed, full)).map((message) => ({ connection, message }));
+			return (await this.#pull(feed, full)).map((message) => ({
+				connection,
+				message
+			}));
 		} catch (cause) {
 			if (cause instanceof SignedOutError) {
-				return [{ connection, message: `${label} needs a new login.`, signedOut: true }];
+				return [
+					{
+						connection,
+						message: `${label} needs a new login.`,
+						signedOut: true
+					}
+				];
 			}
 			if (cause instanceof RateLimitError) {
 				feed.pausedUntil = Date.now() + cause.retryAfterMs;
 				const message = `${label} is limiting our requests. Its updates resume shortly.`;
 				return [{ connection, message }];
 			}
-			return [{ connection, message: cause instanceof Error ? cause.message : String(cause) }];
+			return [
+				{
+					connection,
+					message: cause instanceof Error ? cause.message : String(cause)
+				}
+			];
 		}
 	}
 
@@ -156,7 +179,8 @@ export class Workspace {
 
 		const { cursor, missing } = await feed.source.pull(full ? null : feed.meta!.cursor, (batch) => {
 			if (this.#stopped) return;
-			if (full) for (const name of COLLECTIONS) for (const row of batch[name] ?? []) seen.add(row.key);
+			if (full)
+				for (const name of COLLECTIONS) for (const row of batch[name] ?? []) seen.add(row.key);
 			this.#pending.push(batch);
 			if (Date.now() - this.#committedAt > COMMIT_MS) this.#commit();
 			if (feed.cache) writes.push(feed.cache.apply(batch));
@@ -220,7 +244,9 @@ export class Workspace {
 		const next = { ...this.tables } as Record<Collection, ReadonlyMap<Key, unknown>>;
 		let changed = false;
 		for (const name of loaded) {
-			const keys = [...this.tables[name].keys()].filter((k) => k.startsWith(prefix) && !seen.has(k));
+			const keys = [...this.tables[name].keys()].filter(
+				(k) => k.startsWith(prefix) && !seen.has(k)
+			);
 			if (!keys.length) continue;
 			const table = new Map(next[name]);
 			for (const key of keys) table.delete(key);

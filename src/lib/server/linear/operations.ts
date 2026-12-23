@@ -30,7 +30,29 @@ export const OPERATIONS: Readonly<Record<string, string>> = {
 	projects: `query Projects($after: String) {
 		projects(first: 250, after: $after) {
 			pageInfo { hasNextPage endCursor }
-			nodes { id name }
+			nodes {
+				id name url startDate targetDate completedAt canceledAt progress health
+			}
+		}
+	}`,
+
+	milestones: `query Milestones($after: String) {
+		projectMilestones(first: 250, after: $after) {
+			pageInfo { hasNextPage endCursor }
+			nodes { id name targetDate status progress project { id } }
+		}
+	}`,
+
+	comments: `query Comments($id: String!, $first: Int!) {
+		issue(id: $id) {
+			comments(first: $first) {
+				nodes {
+					id body url createdAt
+					user { id displayName avatarUrl app active gitHubUserId }
+					botActor { id name avatarUrl }
+					externalUser { id displayName avatarUrl }
+				}
+			}
 		}
 	}`,
 
@@ -43,6 +65,7 @@ export const OPERATIONS: Readonly<Record<string, string>> = {
 				state { id name type }
 				team { id }
 				project { id }
+				projectMilestone { id }
 				assignee { id }
 				delegate { id }
 				labels(first: 8) { nodes { name color } }

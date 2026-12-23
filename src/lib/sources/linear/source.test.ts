@@ -25,6 +25,7 @@ const issue = (fields: Partial<LinearIssue> = {}): LinearIssue => ({
 	state: REVIEW,
 	team: { id: 't1' },
 	project: null,
+	projectMilestone: null,
 	assignee: { id: 'u1' },
 	delegate: { id: 'bot' },
 	labels: { nodes: [{ name: 'Bug', color: '#f00' }] },
@@ -48,15 +49,27 @@ describe('normalize', () => {
 				stateHistory: {
 					nodes: [
 						{ stateId: 's2', startedAt: '2026-01-02T00:00:00Z', endedAt: null },
-						{ stateId: 'gone', startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T01:00:00Z' },
-						{ stateId: 's1', startedAt: '2026-01-01T01:00:00Z', endedAt: '2026-01-02T00:00:00Z' }
+						{
+							stateId: 'gone',
+							startedAt: '2026-01-01T00:00:00Z',
+							endedAt: '2026-01-01T01:00:00Z'
+						},
+						{
+							stateId: 's1',
+							startedAt: '2026-01-01T01:00:00Z',
+							endedAt: '2026-01-02T00:00:00Z'
+						}
 					]
 				}
 			}),
 			new Map([['s1', STARTED]])
 		);
 		expect(item?.history.map((span) => span.status)).toEqual(['in_progress', 'in_review']);
-		expect(item).toMatchObject({ key: 'linear:i1', assignees: ['linear:u1'], delegates: ['linear:bot'] });
+		expect(item).toMatchObject({
+			key: 'linear:i1',
+			assignees: ['linear:u1'],
+			delegates: ['linear:bot']
+		});
 	});
 
 	test('an item is due until the end of the local day', () => {
@@ -103,13 +116,20 @@ describe('LinearSource', () => {
 			calls.push({ op, variables });
 			const pages = answers[op] ?? [[]];
 			const index = Number(variables.after ?? 0);
-			const field = op === 'states' ? 'workflowStates' : op;
+			const fields: Record<string, string> = {
+				states: 'workflowStates',
+				milestones: 'projectMilestones'
+			};
+			const field = fields[op] ?? op;
 			const hasNextPage = index + 1 < pages.length;
 			return Response.json({
 				data: {
 					[field]: {
 						nodes: pages[index],
-						pageInfo: { hasNextPage, endCursor: hasNextPage ? String(index + 1) : null }
+						pageInfo: {
+							hasNextPage,
+							endCursor: hasNextPage ? String(index + 1) : null
+						}
 					}
 				}
 			});
@@ -119,12 +139,17 @@ describe('LinearSource', () => {
 
 	test('pages through a full load, then asks only for changes', async () => {
 		const newest = '2026-12-20T00:00:00.000Z';
-		const calls = serve({ issues: [[issue({ updatedAt: newest })], [issue({ id: 'i2' })]] });
+		const calls = serve({
+			issues: [[issue({ updatedAt: newest })], [issue({ id: 'i2' })]]
+		});
 		const source = new LinearSource(connection);
 		const batches: Batch[] = [];
 
 		const first = await source.pull(null, (batch) => batches.push(batch));
-		expect(batches.flatMap((b) => b.items ?? []).map((i) => i.key)).toEqual(['linear:i1', 'linear:i2']);
+		expect(batches.flatMap((b) => b.items ?? []).map((i) => i.key)).toEqual([
+			'linear:i1',
+			'linear:i2'
+		]);
 		expect(first.missing).toEqual([]);
 
 		calls.length = 0;
@@ -181,14 +206,100 @@ describe('LinearSource', () => {
 		expect(result.missing.map((part) => part.collection)).toEqual(['runs']);
 	});
 
+	test('reads the plan of projects and milestones', async () => {
+		serve({
+			projects: [
+				[
+					{
+						id: 'p1',
+						name: 'Launch',
+						url: '',
+						startDate: '2026-03-01',
+						targetDate: '2026-04-01',
+						completedAt: null,
+						canceledAt: null,
+						progress: 0.5,
+						health: 'atRisk'
+					}
+				]
+			],
+			milestones: [
+				[
+					{
+						id: 'm1',
+						name: 'Beta',
+						targetDate: '2026-03-15',
+						status: 'next',
+						progress: 1,
+						project: { id: 'p1' }
+					}
+				]
+			]
+		});
+		const batches: Batch[] = [];
+		await new LinearSource(connection).pull(null, (batch) => batches.push(batch));
+		expect(batches.flatMap((batch) => batch.projects ?? [])).toMatchObject([
+			{
+				key: 'linear:p1',
+				startAt: new Date(2026, 2, 1).getTime(),
+				dueAt: new Date(2026, 3, 2).getTime() - 1,
+				health: 'at_risk'
+			}
+		]);
+		expect(batches.flatMap((batch) => batch.milestones ?? [])).toMatchObject([
+			{ key: 'linear:m1', project: 'linear:p1', done: false }
+		]);
+	});
+
+	test('tells who wrote a comment: people, apps, and integrations without an account', async () => {
+		const user = {
+			id: 'u1',
+			displayName: 'ada',
+			avatarUrl: null,
+			app: false,
+			active: true,
+			gitHubUserId: null
+		};
+		const comment = (id: string, createdAt: string, fields: object) => ({
+			id,
+			body: id,
+			url: '',
+			createdAt,
+			user: null,
+			botActor: null,
+			externalUser: null,
+			...fields
+		});
+		vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+			expect(JSON.parse(String(init.body)).id).toBe('i1');
+			const nodes = [
+				comment('c', '2026-01-03T00:00:00.000Z', { botActor: { id: null, name: 'Slack' } }),
+				comment('b', '2026-01-02T00:00:00.000Z', { user: { ...user, app: true } }),
+				comment('a', '2026-01-01T00:00:00.000Z', { user })
+			];
+			return Response.json({ data: { issue: { comments: { nodes } } } });
+		});
+		const comments = await new LinearSource(connection).comments('linear:i1');
+		expect(comments.map(({ body, author }) => [body, author?.name, author?.kind])).toEqual([
+			['a', 'ada', 'human'],
+			['b', 'ada', 'agent'],
+			['c', 'Slack', 'agent']
+		]);
+	});
+
 	test('reports a lost login and rate limits as such', async () => {
 		const pull = () => new LinearSource(connection).pull(null, () => {});
 		vi.stubGlobal('fetch', async () => Response.json({}, { status: 401 }));
 		await expect(pull()).rejects.toBeInstanceOf(SignedOutError);
-		vi.stubGlobal('fetch', async () => new Response('', { status: 429, headers: { 'retry-after': '90' } }));
+		vi.stubGlobal(
+			'fetch',
+			async () => new Response('', { status: 429, headers: { 'retry-after': '90' } })
+		);
 		await expect(pull()).rejects.toMatchObject({ retryAfterMs: 90_000 });
 		await expect(pull()).rejects.toBeInstanceOf(RateLimitError);
-		const limited = { errors: [{ message: 'Slow down', extensions: { code: 'RATELIMITED' } }] };
+		const limited = {
+			errors: [{ message: 'Slow down', extensions: { code: 'RATELIMITED' } }]
+		};
 		vi.stubGlobal('fetch', async () => Response.json(limited, { status: 400 }));
 		await expect(pull()).rejects.toBeInstanceOf(RateLimitError);
 	});

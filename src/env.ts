@@ -13,11 +13,24 @@ export const variables = defineEnvVars({
 			return secret;
 		}
 	},
-	LINEAR_CLIENT_ID: { description: 'Linear OAuth client ID.', schema: optional },
+	BOT_ACCOUNTS: {
+		description: 'User names of accounts that are bots, separated by commas.',
+		schema: optional
+	},
+	LINEAR_CLIENT_ID: {
+		description: 'Linear OAuth client ID.',
+		schema: optional
+	},
 	LINEAR_CLIENT_SECRET: {
 		description: 'Linear OAuth client secret. Optional, because the flow uses PKCE.',
 		schema: optional
 	},
-	GITHUB_CLIENT_ID: { description: 'Client ID of the GitHub App.', schema: optional },
-	GITHUB_CLIENT_SECRET: { description: 'Client secret of the GitHub App.', schema: optional }
+	GITHUB_CLIENT_ID: {
+		description: 'Client ID of the GitHub App.',
+		schema: optional
+	},
+	GITHUB_CLIENT_SECRET: {
+		description: 'Client secret of the GitHub App.',
+		schema: optional
+	}
 });

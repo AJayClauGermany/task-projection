@@ -17,7 +17,7 @@
 		/>
 		<span class="name">{person.name}</span>
 		{#if others.length}<span title={others.join(', ')}>+{others.length}</span>{/if}
-		{#if person.kind === 'agent'}<span class="kind">Agent</span>{/if}
+		{#if person.kind === 'agent'}<span class="kind">Bot</span>{/if}
 	</span>
 {:else}
 	<span class="none">Unassigned</span>
@@ -38,10 +38,11 @@
 	}
 	.kind {
 		padding: 0 5px;
-		border: 1px solid var(--line);
 		border-radius: 4px;
-		color: var(--text-2);
+		background: var(--bot);
+		color: var(--on-bot);
 		font-size: 11px;
+		font-weight: 600;
 		line-height: 16px;
 	}
 	.none {

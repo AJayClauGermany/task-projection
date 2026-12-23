@@ -7,10 +7,13 @@
 		PROVIDERS,
 		STATUS_LABEL,
 		type AgentRun,
+		type Comment,
 		type Key,
+		type Person,
 		type Tables,
 		type WorkItem
 	} from '../model.ts';
+	import Conversation from './Conversation.svelte';
 	import PersonTag from './PersonTag.svelte';
 	import RunBadge from './RunBadge.svelte';
 	import StatusDot from './StatusDot.svelte';
@@ -21,14 +24,29 @@
 		/** The same item at other providers. */
 		copies: WorkItem[];
 		tables: Tables;
+		loadComments: (item: WorkItem) => Promise<Comment[]>;
+		mentionable: Person[];
+		identify: (person: Person) => Person;
 		now: number;
 		onclose: () => void;
 	}
-	let { item, runs, copies, tables, now, onclose }: Props = $props();
+	let {
+		item,
+		runs,
+		copies,
+		tables,
+		loadComments,
+		mentionable,
+		identify,
+		now,
+		onclose
+	}: Props = $props();
+
 
 	const always = $derived({ from: 0, to: now });
 	const team = $derived(item.team ? tables.teams.get(item.team)?.name : null);
 	const projects = $derived(item.projects.flatMap((key) => tables.projects.get(key)?.name ?? []));
+	const milestone = $derived(item.milestone ? tables.milestones.get(item.milestone)?.name : null);
 	const people = (keys: Key[]) => keys.flatMap((key) => tables.people.get(key) ?? []);
 	const totalRunTime = $derived(runs.reduce((sum, run) => sum + runTime(run, always), 0));
 	const history = $derived(
@@ -75,6 +93,7 @@
 				<dt>{projects.length > 1 ? 'Projects' : 'Project'}</dt>
 				<dd>{projects.join(', ')}</dd>
 			{/if}
+			{#if milestone}<dt>Milestone</dt><dd>{milestone}</dd>{/if}
 			{#if item.estimate !== null}<dt>Estimate</dt><dd>{item.estimate}</dd>{/if}
 			{#if item.labels.length}
 				<dt>Labels</dt>
@@ -113,6 +132,8 @@
 				</article>
 			{/each}
 		{/if}
+
+		<Conversation {item} load={loadComments} {mentionable} {identify} />
 
 		{#if history.length}
 			<h3>History</h3>

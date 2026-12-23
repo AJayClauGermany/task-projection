@@ -17,6 +17,7 @@ pnpm dev
 | Variable | Needed for |
 | --- | --- |
 | `SESSION_SECRET` | Any real login. Generate with `openssl rand -base64 32`. |
+| `BOT_ACCOUNTS` | Optional. User names of accounts that are bots, separated by commas. |
 | `LINEAR_CLIENT_ID` | "Continue with Linear". Create an [OAuth app](https://linear.app/settings/api/applications/new) with the callback URL `<origin>/auth/linear/callback`. |
 | `LINEAR_CLIENT_SECRET` | Optional, because the login uses PKCE. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | "Continue with GitHub". See below. |
@@ -37,9 +38,12 @@ Then install it on the repositories to show. Personal
 
 ## Views
 
+- **Timeline**: the high level, as a Gantt chart. Open a project to see its milestones, a milestone to see
+  its items, and an item to see its details. Colors show what is late or at risk.
 - **Overview**: key numbers, finished work with and without agents, and what needs attention: agents
   that wait for input, failed or stalled, overdue items, and work nobody touched for five days.
-- **List** and **Board**: every matching item. Select one for its history and agent sessions.
+- **List** and **Board**: every matching item. Select one for its conversation, history and agent
+  sessions.
 - **Team**: workload, throughput and time per person and per agent.
 
 Filters live in the URL, so any view can be shared as a link. Each person can also save views, which
@@ -47,6 +51,21 @@ are stored in their browser.
 
 With both tools connected, a source filter appears. People and issues that Linear itself links to GitHub
 are merged: a synced issue shows once, as the Linear issue, with the agent work from both sides.
+
+### Bots and people
+
+Apps such as Copilot or Linear agents are known to be bots. If your team's bot uses an ordinary account,
+mark it under "Accounts that are bots" on the Team tab. That applies to your browser. To mark it for
+everyone, set `BOT_ACCOUNTS` to its user name on the server (on Cloudflare, in `cloudflare.config.ts`).
+
+Marked accounts get a "Bot" tag everywhere. Work assigned to them counts as delegated, and pull requests
+they open count as agent work. In an item's conversation, each message shows who it is from and who it
+mentions, bot or person, and whose answer is still missing.
+
+### Where the timeline gets its dates
+
+A project uses its planned dates, or else spans the milestones and items in it. An item runs from when it
+was started until it was finished, is due, or today. Without a start or a due date it is only counted.
 
 ### What the time numbers mean
 
@@ -67,7 +86,9 @@ Neither tool tracks time. Times are derived from status history and agent sessio
 | Status history | Spans per status | Complete | From board moves; without a board only assignments and pull requests |
 | People | Several assignees, several agents | One of each | Several of each. Known only once they appear on an issue |
 | Agent work | Runs with a status | Agent sessions, with times and "needs input" | Linked pull requests by a bot or from an agent's branch (`claude/`, `codex/`, `cursor/`, `devin/`) |
-| Projects | Several per item | One | Project boards and the milestone |
+| Projects | Several per item, with dates and health | One | Project boards, with dates from their latest status update |
+| Milestones | One per item | Belong to a project | Belong to a repository |
+| Comments | Loaded when an item is opened | The latest 50 | The latest 50 |
 | Priority, estimate | 0 to 4, a number | Built in | Issue field, board field or label, by name |
 | Due date | End of that day | Built in | "Target date" field, else the milestone's |
 | Changes | Every minute, all daily | One query | Per changed repository. Open issues again every 15 minutes, because board moves may not count as a change |

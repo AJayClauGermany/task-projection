@@ -1,7 +1,9 @@
-import type { Collection, Connection, Entities, Key } from '../model.ts';
+import type { Collection, Comment, Connection, Entities, Key } from '../model.ts';
 
 /** Entities to add or replace, plus items the provider deleted. */
-export type Batch = { [C in Collection]?: Entities[C][] } & { removedItems?: Key[] };
+export type Batch = { [C in Collection]?: Entities[C][] } & {
+	removedItems?: Key[];
+};
 
 export interface PullResult {
 	/** Opaque to everyone but the source. Passed back on the next pull to fetch only changes. */
@@ -20,6 +22,8 @@ export interface TaskSource {
 	readonly persist: boolean;
 	/** With a null cursor this is a full load, and whatever is not emitted no longer exists. */
 	pull(cursor: string | null, emit: (batch: Batch) => void): Promise<PullResult>;
+	/** The latest messages on an item, oldest first. */
+	comments(item: Key): Promise<Comment[]>;
 }
 
 /** The login is gone; only the user can fix it. */

@@ -4,7 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { Button, Tabs } from '@svar-ui/svelte-core';
-	import { SavedViews, Theme } from '../client/preferences.svelte.ts';
+	import { BotAccounts, SavedViews, Theme } from '../client/preferences.svelte.ts';
 	import { Workspace } from '../client/workspace.svelte.ts';
 	import {
 		applyFilters,
@@ -16,7 +16,7 @@
 	} from '../filters.ts';
 	import { ago } from '../format.ts';
 	import { lastDays } from '../metrics.ts';
-	import type { Connection, Key } from '../model.ts';
+	import type { Connection, Key, Person } from '../model.ts';
 	import { unify } from '../unify.ts';
 	import FilterBar from './FilterBar.svelte';
 	import ItemBoard from './ItemBoard.svelte';
@@ -26,15 +26,22 @@
 	import People from './People.svelte';
 	import SavedViewBar from './SavedViewBar.svelte';
 	import SvarTheme from './SvarTheme.svelte';
+	import Timeline from './Timeline.svelte';
 
 	const TABS = [
+		{ id: 'timeline', label: 'Timeline' },
 		{ id: 'overview', label: 'Overview' },
 		{ id: 'list', label: 'List' },
 		{ id: 'board', label: 'Board' },
 		{ id: 'people', label: 'Team' }
 	];
 
-	let { connections }: { connections: Connection[] } = $props();
+	interface Props {
+		connections: Connection[];
+		/** Handles of the accounts that are bots for the whole team. */
+		bots: string[];
+	}
+	let { connections, bots: sharedBots }: Props = $props();
 
 	// The parent recreates this component when the accounts change.
 	// svelte-ignore state_referenced_locally
@@ -43,12 +50,14 @@
 	const demo = $derived(connections.every((connection) => connection.provider === 'demo'));
 	// svelte-ignore state_referenced_locally
 	const views = new SavedViews(demo ? 'demo' : 'app');
+	// svelte-ignore state_referenced_locally
+	const bots = new BotAccounts(demo ? 'demo' : 'app', sharedBots);
 	onMount(() => workspace.start());
 
 	const title = $derived(connections.map((connection) => connection.workspaceName).join(' + '));
 
 	const readTab = (params: ReadableParams) =>
-		TABS.find((option) => option.id === params.get('view'))?.id ?? 'overview';
+		TABS.find((option) => option.id === params.get('view'))?.id ?? TABS[0].id;
 
 	let tab = $state(readTab(page.url.searchParams));
 	let filters = $state.raw(readFilters(page.url.searchParams));
@@ -56,7 +65,7 @@
 
 	const query = $derived.by(() => {
 		const params = writeFilters(filters);
-		if (tab !== 'overview') params.set('view', tab);
+		if (tab !== TABS[0].id) params.set('view', tab);
 		return params.toString();
 	});
 
@@ -90,7 +99,7 @@
 		updateUrl(false);
 	}
 
-	const unified = $derived(unify(workspace.tables));
+	const unified = $derived(unify(workspace.tables, bots.has));
 	const tables = $derived(unified.tables);
 	const runs = $derived(groupRuns(tables.runs.values()));
 	const period = $derived(lastDays(filters.days, workspace.now));
@@ -101,6 +110,18 @@
 	const items = $derived(applyFilters(tables.items.values(), runs, { ...filters, people }, from));
 	const selectedItem = $derived(
 		selected ? tables.items.get(unified.aliases.get(selected) ?? selected) : undefined
+	);
+
+	/** Bars need no more precision, and redrawing the chart every minute would be a waste. */
+	const thisHour = $derived(Math.floor(workspace.now / 3_600_000) * 3_600_000);
+
+	const identify = (person: Person): Person =>
+		tables.people.get(unified.aliases.get(person.key) ?? person.key) ??
+		(bots.has(person) ? { ...person, kind: 'agent' } : person);
+	const mentionable = $derived(
+		[...workspace.tables.people.values()].filter(
+			(person) => selectedItem && person.key.startsWith(`${selectedItem.provider}:`)
+		)
 	);
 
 	$effect(() => {
@@ -154,6 +175,18 @@
 		<main>
 			{#if !workspace.ready}
 				<p class="empty">Loading your workspace. The first time can take a minute.</p>
+			{:else if tab === 'timeline'}
+				<Timeline
+					{items}
+					{runs}
+					{tables}
+					now={thisHour}
+					onopen={(key) => (selected = key)}
+					onlist={({ kind, key }) => {
+						filters = { ...filters, ...(kind === 'team' ? { teams: [key] } : { projects: [key] }) };
+						openTab('list');
+					}}
+				/>
 			{:else if tab === 'overview'}
 				<Overview
 					{items}
@@ -186,6 +219,8 @@
 					{period}
 					days={filters.days}
 					people={tables.people}
+					{bots}
+					accounts={[...workspace.tables.people.values()]}
 					onopen={(person) => {
 						filters = { ...filters, people: [person] };
 						openTab('list');
@@ -200,6 +235,9 @@
 				runs={runs.get(selectedItem.key) ?? []}
 				copies={unified.copies.get(selectedItem.key) ?? []}
 				{tables}
+				loadComments={(item) => workspace.comments(item)}
+				{mentionable}
+				{identify}
 				now={workspace.now}
 				onclose={() => (selected = null)}
 			/>

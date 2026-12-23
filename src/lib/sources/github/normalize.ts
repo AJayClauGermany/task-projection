@@ -1,5 +1,8 @@
 import type {
 	AgentRun,
+	Comment,
+	Health,
+	Milestone,
 	Person,
 	Project,
 	RunStatus,
@@ -12,6 +15,7 @@ import {
 	gitHubNumberKey,
 	isReviewName,
 	priorityFromName,
+	startOfDay,
 	statusFromName
 } from '../common.ts';
 
@@ -52,7 +56,11 @@ export type GitHubEvent =
 			project: { id: string } | null;
 	  }
 	| { __typename: 'AssignedEvent' | 'ReopenedEvent'; createdAt: string }
-	| { __typename: 'ClosedEvent'; createdAt: string; stateReason: string | null };
+	| {
+			__typename: 'ClosedEvent';
+			createdAt: string;
+			stateReason: string | null;
+	  };
 
 export interface GitHubIssue {
 	id: string;
@@ -65,7 +73,13 @@ export interface GitHubIssue {
 	updatedAt: string;
 	closedAt: string | null;
 	status: { name: string; category: { key: string } } | null;
-	milestone: { id: string; title: string; dueOn: string | null } | null;
+	milestone: {
+		id: string;
+		title: string;
+		dueOn: string | null;
+		closed: boolean;
+		progressPercentage: number;
+	} | null;
 	labels: Nodes<{ name: string; color: string }> | null;
 	assignedActors: Nodes<GitHubActor> | null;
 	issueFieldValues: Nodes<{
@@ -93,7 +107,27 @@ export interface Normalized {
 	item: WorkItem;
 	runs: AgentRun[];
 	people: Person[];
-	projects: Project[];
+	milestones: Milestone[];
+}
+
+export interface GitHubProject {
+	id: string;
+	title: string;
+	url: string;
+	closedAt: string | null;
+	statusUpdates: Nodes<{
+		status: string | null;
+		startDate: string | null;
+		targetDate: string | null;
+	}>;
+}
+
+export interface GitHubComment {
+	id: string;
+	body: string;
+	url: string;
+	createdAt: string;
+	author: GitHubActor | null;
 }
 
 export const gitHubKey = (id: string | number) => `github:${id}`;
@@ -121,6 +155,8 @@ function toPerson(actor: GitHubActor): Person | null {
 	return {
 		key: gitHubKey(actor.databaseId),
 		name: actor.name || BOT_NAMES[actor.login] || actor.login,
+		// People write to Copilot as @copilot, whatever its account is called.
+		handle: BOT_NAMES[actor.login]?.toLowerCase() ?? actor.login,
 		avatarUrl: actor.avatarUrl ?? null,
 		kind: actor.__typename === 'Bot' ? 'agent' : 'human',
 		active: true,
@@ -128,15 +164,13 @@ function toPerson(actor: GitHubActor): Person | null {
 	};
 }
 
-function agentBehind(pull: GitHubPullRequest): Person | null {
-	if (pull.author?.__typename === 'Bot') {
-		return AUTOMATIONS.test(pull.author.login ?? '') ? null : toPerson(pull.author);
-	}
+function agentFromBranch(pull: GitHubPullRequest): Person | null {
 	const prefix = pull.headRefName.split('/')[0].toLowerCase();
 	if (!pull.headRefName.includes('/') || !Object.hasOwn(AGENT_BRANCHES, prefix)) return null;
 	return {
 		key: gitHubKey(`agent-${prefix}`),
 		name: AGENT_BRANCHES[prefix],
+		handle: prefix,
 		avatarUrl: null,
 		kind: 'agent',
 		active: true,
@@ -151,7 +185,13 @@ const DRAFT_STALE_MS = 2 * 60 * 60 * 1000;
  * GitHub does not record agent sessions in issues, so an agent's pull request stands in for one. It
  * shows what came of the work, but not how long it took: hence no start and end.
  */
-function toAgentRun(pull: GitHubPullRequest, issue: string, agent: Person, now: number): AgentRun {
+function toAgentRun(
+	pull: GitHubPullRequest,
+	issue: string,
+	agent: Person,
+	account: Person | null,
+	now: number
+): AgentRun {
 	const updatedAt = Date.parse(pull.updatedAt);
 	const [status, outcome]: [RunStatus, string] =
 		pull.state === 'MERGED'
@@ -165,6 +205,7 @@ function toAgentRun(pull: GitHubPullRequest, issue: string, agent: Person, now: 
 		key: gitHubKey(`${pull.id}:${issue}`),
 		item: gitHubKey(issue),
 		agent: agent.key,
+		account: account?.key ?? null,
 		status,
 		summary: `Pull request #${pull.number}, ${outcome}: ${pull.title}`,
 		url: pull.url,
@@ -199,7 +240,10 @@ function fromPullRequests(pulls: GitHubPullRequest[]): Status | null {
 	return open.some((pull) => !pull.isDraft) ? 'in_review' : 'in_progress';
 }
 
-type Board = { project: { id: string }; status: { name?: string | null } | null };
+type Board = {
+	project: { id: string };
+	status: { name?: string | null } | null;
+};
 
 /**
  * An issue itself is only open or closed. Where it stands comes from the most deliberate source
@@ -217,7 +261,10 @@ function currentStatus(
 	}
 	if (closed) {
 		const status = closedStatus(issue.stateReason);
-		return { status, name: status === 'done' ? 'Closed' : 'Closed as not planned' };
+		return {
+			status,
+			name: status === 'done' ? 'Closed' : 'Closed as not planned'
+		};
 	}
 	const column = board?.status?.name;
 	const fromBoard = column ? statusFromName(column) : null;
@@ -239,7 +286,8 @@ function toHistory(
 ): StatusSpan[] {
 	const events = list(issue.timelineItems);
 	const moves = events.flatMap((event) =>
-		event.__typename === 'ProjectV2ItemStatusChangedEvent' && event.project?.id === board?.project.id
+		event.__typename === 'ProjectV2ItemStatusChangedEvent' &&
+		event.project?.id === board?.project.id
 			? [event]
 			: []
 	);
@@ -247,7 +295,10 @@ function toHistory(
 	const changes: { at: string; open?: Status; closed?: Status }[] = [];
 	for (const event of events) {
 		if (event.__typename === 'ClosedEvent') {
-			changes.push({ at: event.createdAt, closed: closedStatus(event.stateReason) });
+			changes.push({
+				at: event.createdAt,
+				closed: closedStatus(event.stateReason)
+			});
 		} else if (event.__typename === 'ReopenedEvent') {
 			changes.push({ at: event.createdAt });
 		} else if (event.__typename === 'AssignedEvent' && !moves.length) {
@@ -255,11 +306,17 @@ function toHistory(
 		}
 	}
 	for (const move of moves) {
-		changes.push({ at: move.createdAt, open: statusFromName(move.status) ?? undefined });
+		changes.push({
+			at: move.createdAt,
+			open: statusFromName(move.status) ?? undefined
+		});
 	}
 	if (!moves.length) {
 		for (const pull of pulls) {
-			changes.push({ at: pull.createdAt, open: pull.isDraft ? 'in_progress' : 'in_review' });
+			changes.push({
+				at: pull.createdAt,
+				open: pull.isDraft ? 'in_progress' : 'in_review'
+			});
 		}
 	}
 	changes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -306,10 +363,16 @@ export function normalizeIssue(
 	const people = new Map(assigned.map((person) => [person.key, person]));
 	const runs: AgentRun[] = [];
 	for (const pull of pulls) {
-		const agent = agentBehind(pull);
+		if (pull.author?.__typename === 'Bot' && AUTOMATIONS.test(pull.author.login ?? '')) continue;
+		const author = pull.author && toPerson(pull.author);
+		const isBot = author?.kind === 'agent';
+		// Whether the author is an account the team uses for its bot is only known later, so people's
+		// pull requests are included here. `unify` leaves them out again.
+		const agent = isBot ? author : (agentFromBranch(pull) ?? author);
 		if (!agent) continue;
 		people.set(agent.key, agent);
-		runs.push(toAgentRun(pull, issue.id, agent, now));
+		if (author) people.set(author.key, author);
+		runs.push(toAgentRun(pull, issue.id, agent, author, now));
 	}
 
 	const fields = list(issue.issueFieldValues);
@@ -319,15 +382,6 @@ export function normalizeIssue(
 		field(/^priority$/i)?.name ??
 		boards.find((candidate) => candidate.priority?.name)?.priority?.name ??
 		labels.find((label) => /^(p[0-4]$|prio(rity)?\b)/i.test(label.name))?.name;
-
-	const projects = boards.map(({ project }) => ({ key: gitHubKey(project.id), name: project.title }));
-	if (issue.milestone) {
-		// Repositories tend to use the same milestone names, such as "v1.0".
-		projects.push({
-			key: gitHubKey(issue.milestone.id),
-			name: `${issue.milestone.title} (${repository.name})`
-		});
-	}
 
 	// A board can call an issue done while it is still open. It was finished when that happened.
 	const isFinished = status === 'done' || status === 'canceled';
@@ -352,8 +406,12 @@ export function normalizeIssue(
 			assignees: assigned.filter(({ kind }) => kind === 'human').map(({ key }) => key),
 			delegates: assigned.filter(({ kind }) => kind === 'agent').map(({ key }) => key),
 			team: gitHubKey(repository.id),
-			projects: projects.map(({ key }) => key),
-			labels: labels.map((label) => ({ name: label.name, color: `#${label.color}` })),
+			projects: boards.map(({ project }) => gitHubKey(project.id)),
+			milestone: issue.milestone && gitHubKey(issue.milestone.id),
+			labels: labels.map((label) => ({
+				name: label.name,
+				color: `#${label.color}`
+			})),
 			createdAt: Date.parse(issue.createdAt),
 			updatedAt: Date.parse(issue.updatedAt),
 			startedAt: history.find((span) => span.status === 'in_progress')?.from ?? null,
@@ -364,6 +422,47 @@ export function normalizeIssue(
 		},
 		runs,
 		people: [...people.values()],
-		projects
+		milestones: issue.milestone
+			? [
+					{
+						key: gitHubKey(issue.milestone.id),
+						name: issue.milestone.title,
+						project: null,
+						team: gitHubKey(repository.id),
+						dueAt: endOfDay(issue.milestone.dueOn),
+						done: issue.milestone.closed,
+						progress: issue.milestone.progressPercentage / 100
+					}
+				]
+			: []
 	};
 }
+
+const HEALTH: Record<string, Health> = {
+	ON_TRACK: 'on_track',
+	AT_RISK: 'at_risk',
+	OFF_TRACK: 'off_track'
+};
+
+/** A project's dates and health are part of its latest status update. */
+export function toProject(project: GitHubProject): Project {
+	const [update] = list(project.statusUpdates);
+	return {
+		key: gitHubKey(project.id),
+		name: project.title,
+		url: project.url,
+		startAt: startOfDay(update?.startDate),
+		dueAt: endOfDay(update?.targetDate),
+		closedAt: project.closedAt ? Date.parse(project.closedAt) : null,
+		progress: null,
+		health: HEALTH[update?.status ?? ''] ?? null
+	};
+}
+
+export const toComment = (comment: GitHubComment): Comment => ({
+	key: gitHubKey(comment.id),
+	author: comment.author && toPerson(comment.author),
+	body: comment.body,
+	url: comment.url,
+	createdAt: Date.parse(comment.createdAt)
+});

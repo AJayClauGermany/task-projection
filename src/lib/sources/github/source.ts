@@ -1,5 +1,12 @@
-import type { Connection } from '../../model.ts';
-import { callProvider, HISTORY_MS, nextPage, ProviderDownError, type Page } from '../common.ts';
+import type { Comment, Connection, Key } from '../../model.ts';
+import {
+	callProvider,
+	COMMENTS,
+	HISTORY_MS,
+	nextPage,
+	ProviderDownError,
+	type Page
+} from '../common.ts';
 import {
 	RateLimitError,
 	SignedOutError,
@@ -10,7 +17,11 @@ import {
 import {
 	gitHubKey,
 	normalizeIssue,
+	toComment,
+	toProject,
+	type GitHubComment,
 	type GitHubIssue,
+	type GitHubProject,
 	type GitHubRepository
 } from './normalize.ts';
 
@@ -49,15 +60,20 @@ export class GitHubSource implements TaskSource {
 		);
 		emit({ teams: toTeams(repositories) });
 
-		const next: Cursor = { sweptAt: sweep ? now : previous.sweptAt, repositories: {} };
+		const next: Cursor = {
+			sweptAt: sweep ? now : previous.sweptAt,
+			repositories: {}
+		};
 		const problems = new Set<string>();
 		const failed: unknown[] = [];
+		const projects = new Set<Key>();
 
 		await parallel(repositories, async (repository) => {
 			const { id } = repository;
 			const known = previous?.repositories[id];
 			const latest = latestChange(repository);
-			const load = (filter: object) => this.#pullIssues(repository, filter, emit, problems);
+			const load = (filter: object) =>
+				this.#pullIssues(repository, filter, emit, problems, projects);
 			try {
 				if (!known) await load({ states: ['CLOSED'], since: historyStart });
 				else if (latest > known) await load({ since: known });
@@ -73,12 +89,19 @@ export class GitHubSource implements TaskSource {
 		});
 		if (failed.length && failed.length === repositories.length) throw failed[0];
 
+		try {
+			await this.#pullProjects(projects, emit, problems);
+		} catch (cause) {
+			if (cause instanceof SignedOutError || cause instanceof RateLimitError) throw cause;
+			problems.add('GitHub projects could not be loaded.');
+		}
+
 		const missing: PullResult['missing'] = [];
 		if (problems.size) {
 			const [first, ...others] = problems;
 			const message = others.length ? `${first} (and ${others.length} more problems)` : first;
 			// Anything tied to the unread issues may still exist.
-			for (const collection of ['items', 'runs', 'people', 'projects'] as const) {
+			for (const collection of ['items', 'runs', 'people', 'projects', 'milestones'] as const) {
 				missing.push({ collection, message });
 			}
 		}
@@ -92,25 +115,57 @@ export class GitHubSource implements TaskSource {
 		return { cursor: JSON.stringify(next), missing };
 	}
 
+	async comments(item: Key): Promise<Comment[]> {
+		const { data } = await callProvider<{
+			node: { comments: { nodes: (GitHubComment | null)[] } } | null;
+		}>('github', 'comments', {
+			id: item.slice(gitHubKey('').length),
+			last: COMMENTS
+		});
+		return (data.node?.comments.nodes ?? []).flatMap((comment) =>
+			comment ? [toComment(comment)] : []
+		);
+	}
+
+	/** Projects have no list of their own to ask for, so ask for those the loaded issues are in. */
+	async #pullProjects(keys: Set<Key>, emit: (batch: Batch) => void, problems: Set<string>) {
+		const ids = [...keys].map((key) => key.slice(gitHubKey('').length));
+		for (let start = 0; start < ids.length; start += 100) {
+			const { data } = await callProvider<{ nodes: (GitHubProject | null)[] }>(
+				'github',
+				'projects',
+				{ ids: ids.slice(start, start + 100) }
+			);
+			const projects = data.nodes.flatMap((project) => (project ? [toProject(project)] : []));
+			emit({ projects });
+			if (projects.length < data.nodes.length)
+				problems.add('Some GitHub projects are not readable.');
+		}
+	}
+
 	/** Newest first. An issue edited while we page moves to the front and is caught by the next pull. */
 	async #pullIssues(
 		repository: ListedRepository,
 		filter: object,
 		emit: (batch: Batch) => void,
-		problems: Set<string>
+		problems: Set<string>,
+		projects: Set<Key>
 	) {
 		let first = 50;
 		let after: string | null = null;
 		let more = true;
 		while (more) {
-			const variables: object = { ...filter, repository: repository.id, first, after };
+			const variables: object = {
+				...filter,
+				repository: repository.id,
+				first,
+				after
+			};
 			let result;
 			try {
-				result = await callProvider<{ node: { issues: Page<GitHubIssue | null> } | null }>(
-					'github',
-					'issues',
-					variables
-				);
+				result = await callProvider<{
+					node: { issues: Page<GitHubIssue | null> } | null;
+				}>('github', 'issues', variables);
 			} catch (cause) {
 				// GitHub gives up on queries that take it longer than about ten seconds.
 				if (!(cause instanceof ProviderDownError) || first < 10) throw cause;
@@ -120,18 +175,23 @@ export class GitHubSource implements TaskSource {
 			const issues = result.data.node?.issues;
 			if (!issues) throw new Error(result.errors[0]?.message ?? 'Repository not found');
 			// Typically a project or an organization this login may not read. The rest is still good.
-			if (result.errors.length) problems.add(`GitHub left something out: ${result.errors[0].message}`);
+			if (result.errors.length)
+				problems.add(`GitHub left something out: ${result.errors[0].message}`);
 
-			const batch = { items: [], runs: [], people: [], projects: [] } as Required<
-				Pick<Batch, 'items' | 'runs' | 'people' | 'projects'>
-			>;
+			const batch = {
+				items: [],
+				runs: [],
+				people: [],
+				milestones: []
+			} as Required<Pick<Batch, 'items' | 'runs' | 'people' | 'milestones'>>;
 			for (const issue of issues.nodes) {
 				if (!issue) continue;
-				const { item, runs, people, projects } = normalizeIssue(issue, repository, Date.now());
+				const { item, runs, people, milestones } = normalizeIssue(issue, repository, Date.now());
 				batch.items.push(item);
 				batch.runs.push(...runs);
 				batch.people.push(...people);
-				batch.projects.push(...projects);
+				batch.milestones.push(...milestones);
+				for (const project of item.projects) projects.add(project);
 			}
 			emit(batch);
 			after = nextPage(issues);
@@ -140,8 +200,7 @@ export class GitHubSource implements TaskSource {
 	}
 }
 
-const latestChange = (repository: ListedRepository) =>
-	repository.latest.nodes[0]?.updatedAt ?? '';
+const latestChange = (repository: ListedRepository) => repository.latest.nodes[0]?.updatedAt ?? '';
 
 const toTeams = (repositories: GitHubRepository[]) => {
 	const count = new Map<string, number>();

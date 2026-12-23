@@ -33,6 +33,25 @@ export const OPERATIONS: Readonly<Record<string, string>> = {
 		}
 	}`,
 
+	projects: `query Projects($ids: [ID!]!) {
+		nodes(ids: $ids) {
+			... on ProjectV2 {
+				id title url closedAt
+				statusUpdates(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {
+					nodes { status startDate targetDate }
+				}
+			}
+		}
+	}`,
+
+	comments: `query Comments($id: ID!, $last: Int!) {
+		node(id: $id) {
+			... on Issue {
+				comments(last: $last) { nodes { id body url createdAt author { ${ACTOR} } } }
+			}
+		}
+	}`,
+
 	issues: `query Issues(
 		$repository: ID!, $first: Int!, $after: String, $states: [IssueState!], $since: DateTime
 	) {
@@ -46,7 +65,7 @@ export const OPERATIONS: Readonly<Record<string, string>> = {
 					nodes {
 						id number title url state stateReason createdAt updatedAt closedAt
 						status { name category { key } }
-						milestone { id title dueOn }
+						milestone { id title dueOn closed progressPercentage }
 						labels(first: 10) { nodes { name color } }
 						assignedActors(first: 10) { nodes { ${ACTOR} } }
 						issueFieldValues(first: 10) {

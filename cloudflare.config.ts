@@ -10,6 +10,8 @@ export default defineConfig({
 		compatibilityDate: '2026-12-01',
 		observability: { enabled: true },
 		env: {
+			// User names of accounts your team uses for its bots, separated by commas.
+			BOT_ACCOUNTS: bindings.text(''),
 			SESSION_SECRET: bindings.secret(),
 			LINEAR_CLIENT_ID: bindings.secret(),
 			LINEAR_CLIENT_SECRET: bindings.secret(),

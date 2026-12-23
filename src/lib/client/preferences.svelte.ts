@@ -1,3 +1,5 @@
+import type { Key, Person } from '../model.ts';
+
 /** Small per-device settings. Storage can be blocked, so every access may fail quietly. */
 function read(key: string): string | null {
 	try {
@@ -65,4 +67,32 @@ export class SavedViews {
 		this.list = list;
 		write(this.#key, JSON.stringify(list));
 	}
+}
+
+/**
+ * Which accounts are bots, although their provider takes them for people. The server can name some
+ * for the whole team; each person can add more for themselves.
+ */
+export class BotAccounts {
+	#storage: string;
+	#shared: ReadonlySet<string>;
+	keys = $state.raw<Key[]>([]);
+
+	constructor(scope: 'app' | 'demo', handles: string[]) {
+		this.#storage = `tp:bots:${scope}`;
+		this.#shared = new Set(handles.map((handle) => handle.replace(/^@/, '').toLowerCase()));
+		try {
+			this.keys = JSON.parse(read(this.#storage) ?? '[]');
+		} catch {
+			this.keys = [];
+		}
+	}
+
+	set(keys: Key[]) {
+		this.keys = keys;
+		write(this.#storage, JSON.stringify(keys));
+	}
+
+	isShared = (person: Person) => this.#shared.has(person.handle.toLowerCase());
+	has = (person: Person) => this.keys.includes(person.key) || this.isShared(person);
 }

@@ -3,7 +3,9 @@
 	import { rangeLabel, type RunsByItem } from '../filters.ts';
 	import { duration } from '../format.ts';
 	import { personStats, type Period } from '../metrics.ts';
+	import type { BotAccounts } from '../client/preferences.svelte.ts';
 	import type { Key, Person, WorkItem } from '../model.ts';
+	import BotPicker from './BotPicker.svelte';
 	import PersonCell from './cells/PersonCell.svelte';
 	import SortableGrid from './SortableGrid.svelte';
 
@@ -13,9 +15,12 @@
 		period: Period;
 		days: number;
 		people: ReadonlyMap<Key, Person>;
+		bots: BotAccounts;
+		/** Everyone, before any account was marked as a bot. */
+		accounts: Person[];
 		onopen: (person: Key) => void;
 	}
-	let { items, runs, period, days, people, onopen }: Props = $props();
+	let { items, runs, period, days, people, bots, accounts, onopen }: Props = $props();
 
 	const count = (value: number) => (value ? String(value) : '–');
 	const columns = $derived<IColumnConfig[]>([
@@ -42,6 +47,7 @@
 </script>
 
 <div class="people">
+	<BotPicker {bots} people={accounts} />
 	<div class="table"><SortableGrid {rows} {columns} sortBy="open" order="desc" {onopen} /></div>
 	<p>
 		Delegated items count for the agent that works on them, and items with several assignees for each

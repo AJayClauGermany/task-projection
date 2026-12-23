@@ -13,6 +13,13 @@
 	--warning: #fbb315;
 	--serious: #f18a59;
 	--critical: #dc3c3d;
+	--bot: #6a4ce2;
+	--on-bot: #ffffff;
+	--pace-planned: #6b7280;
+	--pace-active: #2370cd;
+	--pace-risk: #a86800;
+	--pace-late: #cc2f30;
+	--pace-done: #1a7f3c;
 	--radius: 8px;
 	--font: 'Open Sans', system-ui, sans-serif;
 }

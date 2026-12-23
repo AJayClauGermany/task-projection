@@ -14,8 +14,17 @@ const REPO = { id: 'R_1', name: 'web', nameWithOwner: 'Acme/web' };
 const NOW = Date.parse('2026-03-10T00:00:00Z');
 const on = (day: number) => `2026-03-${String(day).padStart(2, '0')}T00:00:00Z`;
 
-const ada: GitHubActor = { __typename: 'User', databaseId: 7, login: 'ada', name: 'Ada' };
-const copilot: GitHubActor = { __typename: 'Bot', databaseId: 9, login: 'copilot-swe-agent' };
+const ada: GitHubActor = {
+	__typename: 'User',
+	databaseId: 7,
+	login: 'ada',
+	name: 'Ada'
+};
+const copilot: GitHubActor = {
+	__typename: 'Bot',
+	databaseId: 9,
+	login: 'copilot-swe-agent'
+};
 
 const issue = (fields: Partial<GitHubIssue> = {}): GitHubIssue => ({
 	id: 'I_1',
@@ -68,7 +77,10 @@ const move = (day: number, previousStatus: string, status: string): GitHubEvent 
 	status,
 	project: { id: 'P_1' }
 });
-const timeline = (...nodes: GitHubEvent[]) => ({ pageInfo: { hasPreviousPage: false }, nodes });
+const timeline = (...nodes: GitHubEvent[]) => ({
+	pageInfo: { hasPreviousPage: false },
+	nodes
+});
 const normalize = (fields: Partial<GitHubIssue>) => normalizeIssue(issue(fields), REPO, NOW);
 const days = (fields: Partial<GitHubIssue>) =>
 	normalize(fields).item.history.map((span) => [span.status, new Date(span.from).getUTCDate()]);
@@ -94,14 +106,20 @@ describe('status', () => {
 			'Open pull request'
 		]);
 		expect(
-			status({ closedByPullRequestsReferences: { nodes: [pull({ isDraft: true })] } })
+			status({
+				closedByPullRequestsReferences: { nodes: [pull({ isDraft: true })] }
+			})
 		).toEqual(['in_progress', 'Draft pull request']);
 		expect(status({ assignedActors: { nodes: [ada] } })).toEqual(['todo', 'Open']);
 		expect(status({})).toEqual(['backlog', 'Open']);
 	});
 
 	test('closed is final, whatever the board says', () => {
-		const closed = { state: 'CLOSED' as const, closedAt: on(4), projectItems: board('In progress') };
+		const closed = {
+			state: 'CLOSED' as const,
+			closedAt: on(4),
+			projectItems: board('In progress')
+		};
 		expect(status({ ...closed, stateReason: 'COMPLETED' })[0]).toBe('done');
 		expect(status({ ...closed, stateReason: 'NOT_PLANNED' })[0]).toBe('canceled');
 	});
@@ -117,7 +135,9 @@ describe('status', () => {
 			'done',
 			null
 		]);
-		expect(['P0', 'priority: high', 'Medium', 'whatever'].map(priorityFromName)).toEqual([1, 2, 3, 0]);
+		expect(['P0', 'priority: high', 'Medium', 'whatever'].map(priorityFromName)).toEqual([
+			1, 2, 3, 0
+		]);
 	});
 });
 
@@ -132,9 +152,17 @@ describe('history', () => {
 				timelineItems: timeline(
 					move(2, 'Backlog', 'In progress'),
 					move(3, 'In progress', 'In review'),
-					{ __typename: 'ClosedEvent', createdAt: on(4), stateReason: 'COMPLETED' },
+					{
+						__typename: 'ClosedEvent',
+						createdAt: on(4),
+						stateReason: 'COMPLETED'
+					},
 					{ __typename: 'ReopenedEvent', createdAt: on(6) },
-					{ __typename: 'ClosedEvent', createdAt: on(8), stateReason: 'COMPLETED' },
+					{
+						__typename: 'ClosedEvent',
+						createdAt: on(8),
+						stateReason: 'COMPLETED'
+					},
 					move(8, 'In review', 'Done')
 				)
 			})
@@ -181,8 +209,13 @@ describe('history', () => {
 
 describe('people, agents and fields', () => {
 	test('separates bots from people among the assignees', () => {
-		const { item, people } = normalize({ assignedActors: { nodes: [ada, copilot, null] } });
-		expect(item).toMatchObject({ assignees: ['github:7'], delegates: ['github:9'] });
+		const { item, people } = normalize({
+			assignedActors: { nodes: [ada, copilot, null] }
+		});
+		expect(item).toMatchObject({
+			assignees: ['github:7'],
+			delegates: ['github:9']
+		});
 		expect(people.map(({ name, kind }) => [name, kind])).toEqual([
 			['Ada', 'human'],
 			['Copilot', 'agent']
@@ -193,7 +226,12 @@ describe('people, agents and fields', () => {
 		const { runs, people } = normalize({
 			closedByPullRequestsReferences: {
 				nodes: [
-					pull({ id: 'a', author: copilot, isDraft: true, updatedAt: new Date(NOW).toISOString() }),
+					pull({
+						id: 'a',
+						author: copilot,
+						isDraft: true,
+						updatedAt: new Date(NOW).toISOString()
+					}),
 					pull({ id: 'b', author: copilot, isDraft: true }),
 					pull({ id: 'c', headRefName: 'claude/fix-it', state: 'MERGED' }),
 					pull({ id: 'd', headRefName: 'codex/fix-it', state: 'CLOSED' }),
@@ -203,28 +241,51 @@ describe('people, agents and fields', () => {
 				]
 			}
 		});
+		// Pull requests of people are only told apart once it is known whose account is a bot's.
+		expect(runs.pop()).toMatchObject({
+			agent: 'github:7',
+			account: 'github:7'
+		});
 		expect(runs.map(({ agent, status }) => [agent, status])).toEqual([
 			['github:9', 'running'],
 			['github:9', 'stale'],
 			['github:agent-claude', 'done'],
 			['github:agent-codex', 'failed']
 		]);
-		expect(people.map(({ name }) => name)).toEqual(['Copilot', 'Claude Code', 'Codex']);
+		expect(people.map(({ name }) => name)).toEqual(['Copilot', 'Claude Code', 'Ada', 'Codex']);
 	});
 
 	test('reads priority, estimate, projects and due date from where GitHub keeps them', () => {
-		const milestone = { id: 'M_1', title: 'v1.0', dueOn: '2026-04-01T07:00:00Z' };
-		const { item, projects } = normalize({ projectItems: board('Todo', 'P1'), milestone });
+		const milestone = {
+			id: 'M_1',
+			title: 'v1.0',
+			dueOn: '2026-04-01T07:00:00Z',
+			closed: false,
+			progressPercentage: 40
+		};
+		const { item, milestones } = normalize({
+			projectItems: board('Todo', 'P1'),
+			milestone
+		});
 		expect(item).toMatchObject({
 			identifier: 'web#7',
 			team: 'github:R_1',
 			priority: 2,
 			estimate: 3,
-			projects: ['github:P_1', 'github:M_1'],
+			projects: ['github:P_1'],
+			milestone: 'github:M_1',
 			dueAt: new Date(2026, 3, 2).getTime() - 1,
 			links: ['github:acme/web#7']
 		});
-		expect(projects.map(({ name }) => name)).toEqual(['Roadmap', 'v1.0 (web)']);
+		expect(milestones).toMatchObject([
+			{
+				name: 'v1.0',
+				project: null,
+				team: 'github:R_1',
+				done: false,
+				progress: 0.4
+			}
+		]);
 
 		const labels = { nodes: [{ name: 'priority: low', color: 'aabbcc' }] };
 		expect(normalize({ labels }).item).toMatchObject({
@@ -275,9 +336,22 @@ describe('GitHubSource', () => {
 		const calls: Call[] = [];
 		vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
 			if (url.endsWith('/repositories')) {
-				return Response.json({ data: { viewer: { repositories: page(repositories) } } });
+				return Response.json({
+					data: { viewer: { repositories: page(repositories) } }
+				});
 			}
 			const variables = JSON.parse(String(init.body));
+			if (url.endsWith('/projects')) {
+				const update = { status: 'OFF_TRACK', startDate: '2026-02-01', targetDate: '2026-05-01' };
+				const nodes = variables.ids.map((id: string) => ({
+					id,
+					title: 'Roadmap',
+					url: '',
+					closedAt: null,
+					statusUpdates: { nodes: [update] }
+				}));
+				return Response.json({ data: { nodes } });
+			}
 			calls.push(variables);
 			const result = answer(variables);
 			if (result instanceof Response) return result;
@@ -290,6 +364,7 @@ describe('GitHubSource', () => {
 		const result = await new GitHubSource(connection).pull(cursor, (batch) => batches.push(batch));
 		return {
 			...result,
+			projects: batches.flatMap((batch) => batch.projects ?? []),
 			items: batches.flatMap((batch) => batch.items ?? []).map((item) => item.key),
 			teams: batches.flatMap((batch) => batch.teams ?? []).map((team) => team.name)
 		};
@@ -307,7 +382,23 @@ describe('GitHubSource', () => {
 		expect(items).toEqual(['github:closed', 'github:a', 'github:b']);
 		expect(teams).toEqual(['web']);
 		expect(missing).toEqual([]);
-		expect(calls.map((call) => call.since)).toEqual(['2025-12-10T00:00:00.000Z', undefined, undefined]);
+		expect(calls.map((call) => call.since)).toEqual([
+			'2025-12-10T00:00:00.000Z',
+			undefined,
+			undefined
+		]);
+	});
+
+	test('loads the projects its issues are in, with the dates of their latest update', async () => {
+		serve([repository('R_1', on(9))], () => page([issue({ projectItems: board('Todo') })]));
+		expect((await pullAll()).projects).toMatchObject([
+			{
+				key: 'github:P_1',
+				name: 'Roadmap',
+				startAt: new Date(2026, 1, 1).getTime(),
+				health: 'off_track'
+			}
+		]);
 	});
 
 	test('then asks only repositories that changed, and rereads open issues now and then', async () => {

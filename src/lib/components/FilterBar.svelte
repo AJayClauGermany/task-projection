@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Button, MultiCombo, RichSelect, Segmented, Text } from '@svar-ui/svelte-core';
+	import { Button, RichSelect, Segmented, Text } from '@svar-ui/svelte-core';
 	import {
 		NO_FILTERS,
 		rangeLabel,
@@ -16,6 +16,7 @@
 		type Status,
 		type Tables
 	} from '../model.ts';
+	import MultiSelect from './MultiSelect.svelte';
 
 	interface Props {
 		filters: Filters;
@@ -36,15 +37,24 @@
 	}));
 
 	const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
-	const options = (table: ReadonlyMap<Key, { key: Key; name: string }>) =>
-		[...table.values()].map(({ key, name }) => ({ id: key, label: name })).sort(byLabel);
+	const options = (rows: Iterable<{ key: Key; name: string }>) =>
+		[...rows].map(({ key, name }) => ({ id: key, label: name })).sort(byLabel);
 
 	const sources = $derived(providers.map((id) => ({ id, label: PROVIDERS[id].label })));
 	const teamWords = $derived([
 		...new Set(providers.map((id) => PROVIDERS[id].team.toLowerCase()))
 	]);
-	const teams = $derived(options(tables.teams));
-	const projects = $derived(options(tables.projects));
+	const teams = $derived(options(tables.teams.values()));
+	const projects = $derived.by(() => {
+		// Milestones tend to have the same names everywhere, such as "v1.0".
+		const milestones = [...tables.milestones.values()].map((milestone) => {
+			const place =
+				(milestone.project && tables.projects.get(milestone.project)) ||
+				(milestone.team && tables.teams.get(milestone.team));
+			return { ...milestone, name: `${milestone.name}${place ? ` (${place.name})` : ''}` };
+		});
+		return options([...tables.projects.values(), ...milestones]);
+	});
 	/** Only people with work: a workspace directory also lists leavers and integrations. */
 	const people = $derived.by(() => {
 		const involved = new Set<Key>(filters.people);
@@ -52,7 +62,7 @@
 			for (const key of [...item.assignees, ...item.delegates]) involved.add(key);
 		}
 		for (const run of tables.runs.values()) involved.add(run.agent);
-		return options(new Map([...tables.people].filter(([key]) => involved.has(key))));
+		return options([...tables.people.values()].filter(({ key }) => involved.has(key)));
 	});
 	const labels = $derived.by(() => {
 		const names = new Set<string>(filters.labels);
@@ -62,7 +72,6 @@
 	const statuses = STATUSES.map(({ id, label }) => ({ id, label }));
 
 	const active = $derived(JSON.stringify(filters) !== JSON.stringify(NO_FILTERS));
-	const strings = (value: (string | number)[]) => value.map(String);
 </script>
 
 <div class="filters" role="search">
@@ -77,64 +86,58 @@
 	</div>
 	{#if sources.length > 1}
 		<div class="combo">
-			<MultiCombo
+			<MultiSelect
 				options={sources}
 				value={filters.sources}
-				placeholder={filters.sources.length ? '' : 'Any source'}
+				placeholder="Any source"
 				title="Sources"
-				checkboxes
-				onchange={({ value }) => onchange({ sources: strings(value) as Provider[] })}
+				onchange={(value) => onchange({ sources: value as Provider[] })}
 			/>
 		</div>
 	{/if}
 	<div class="combo">
-		<MultiCombo
+		<MultiSelect
 			options={people}
 			value={filters.people}
-			placeholder={filters.people.length ? '' : 'Anyone'}
+			placeholder="Anyone"
 			title="People and agents"
-			checkboxes
-			onchange={({ value }) => onchange({ people: strings(value) })}
+			onchange={(people) => onchange({ people })}
 		/>
 	</div>
 	<div class="combo">
-		<MultiCombo
+		<MultiSelect
 			options={teams}
 			value={filters.teams}
-			placeholder={filters.teams.length ? '' : `Any ${teamWords[0]}`}
+			placeholder={`Any ${teamWords[0]}`}
 			title={`Filter by ${teamWords.join(' or ')}`}
-			checkboxes
-			onchange={({ value }) => onchange({ teams: strings(value) })}
+			onchange={(teams) => onchange({ teams })}
 		/>
 	</div>
 	<div class="combo">
-		<MultiCombo
+		<MultiSelect
 			options={projects}
 			value={filters.projects}
-			placeholder={filters.projects.length ? '' : 'Any project'}
-			title="Projects"
-			checkboxes
-			onchange={({ value }) => onchange({ projects: strings(value) })}
+			placeholder="Any project"
+			title="Projects and milestones"
+			onchange={(projects) => onchange({ projects })}
 		/>
 	</div>
 	<div class="combo">
-		<MultiCombo
+		<MultiSelect
 			options={statuses}
 			value={filters.statuses}
-			placeholder={filters.statuses.length ? '' : 'Any status'}
+			placeholder="Any status"
 			title="Statuses"
-			checkboxes
-			onchange={({ value }) => onchange({ statuses: strings(value) as Status[] })}
+			onchange={(value) => onchange({ statuses: value as Status[] })}
 		/>
 	</div>
 	<div class="combo">
-		<MultiCombo
+		<MultiSelect
 			options={labels}
 			value={filters.labels}
-			placeholder={filters.labels.length ? '' : 'Any label'}
+			placeholder="Any label"
 			title="Labels"
-			checkboxes
-			onchange={({ value }) => onchange({ labels: strings(value) })}
+			onchange={(labels) => onchange({ labels })}
 		/>
 	</div>
 	<Segmented

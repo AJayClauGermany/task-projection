@@ -1,5 +1,16 @@
-import type { AgentRun, Person, RunStatus, Status, StatusSpan, WorkItem } from '../../model.ts';
-import { endOfDay, gitHubNumberKey, isReviewName } from '../common.ts';
+import type {
+	AgentRun,
+	Comment,
+	Health,
+	Milestone,
+	Person,
+	Project,
+	RunStatus,
+	Status,
+	StatusSpan,
+	WorkItem
+} from '../../model.ts';
+import { endOfDay, gitHubNumberKey, isReviewName, startOfDay } from '../common.ts';
 
 export interface LinearState {
 	id: string;
@@ -27,16 +38,23 @@ export interface LinearIssue {
 	state: LinearState;
 	team: Ref;
 	project: Ref;
+	projectMilestone: Ref;
 	assignee: Ref;
 	delegate: Ref;
 	labels: { nodes: { name: string; color: string }[] };
-	stateHistory: { nodes: { stateId: string; startedAt: string; endedAt: string | null }[] };
+	stateHistory: {
+		nodes: { stateId: string; startedAt: string; endedAt: string | null }[];
+	};
 	syncedWith:
 		| {
 				/** For GitHub, the issue's node ID. */
 				id: string;
 				service: string;
-				metadata: { owner?: string | null; repo?: string | null; number?: number | null } | null;
+				metadata: {
+					owner?: string | null;
+					repo?: string | null;
+					number?: number | null;
+				} | null;
 		  }[]
 		| null;
 }
@@ -48,6 +66,45 @@ export interface LinearUser {
 	app: boolean;
 	active: boolean;
 	gitHubUserId: string | null;
+}
+
+export interface LinearProject {
+	id: string;
+	name: string;
+	url: string;
+	startDate: string | null;
+	targetDate: string | null;
+	completedAt: string | null;
+	canceledAt: string | null;
+	progress: number;
+	health: string | null;
+}
+
+export interface LinearMilestone {
+	id: string;
+	name: string;
+	targetDate: string | null;
+	status: string;
+	progress: number;
+	project: { id: string };
+}
+
+export interface LinearComment {
+	id: string;
+	body: string;
+	url: string;
+	createdAt: string;
+	user: LinearUser | null;
+	botActor: {
+		id: string | null;
+		name: string | null;
+		avatarUrl: string | null;
+	} | null;
+	externalUser: {
+		id: string;
+		displayName: string;
+		avatarUrl: string | null;
+	} | null;
 }
 
 export interface LinearAgentSession {
@@ -124,6 +181,7 @@ export function toWorkItem(
 		delegates: refKeys(issue.delegate),
 		team: refKey(issue.team),
 		projects: refKeys(issue.project),
+		milestone: refKey(issue.projectMilestone),
 		labels: issue.labels.nodes,
 		createdAt: Date.parse(issue.createdAt),
 		updatedAt: Date.parse(issue.updatedAt),
@@ -149,6 +207,7 @@ function gitHubLinks(issue: LinearIssue): string[] {
 export const toPerson = (user: LinearUser): Person => ({
 	key: linearKey(user.id),
 	name: user.displayName,
+	handle: user.displayName,
 	avatarUrl: user.avatarUrl,
 	kind: user.app ? 'agent' : 'human',
 	active: user.active,
@@ -170,6 +229,7 @@ export function toAgentRun(session: LinearAgentSession): AgentRun {
 		key: linearKey(session.id),
 		item: refKey(session.issue),
 		agent: linearKey(session.appUser.id),
+		account: null,
 		status: RUN_STATUS[session.status] ?? 'stale',
 		summary: session.summary,
 		url: session.url,
@@ -177,5 +237,60 @@ export function toAgentRun(session: LinearAgentSession): AgentRun {
 		updatedAt: Date.parse(session.updatedAt),
 		startedAt: time(session.startedAt),
 		endedAt: time(session.endedAt)
+	};
+}
+
+const HEALTH: Record<string, Health> = {
+	onTrack: 'on_track',
+	atRisk: 'at_risk',
+	offTrack: 'off_track'
+};
+
+export const toProject = (project: LinearProject): Project => ({
+	key: linearKey(project.id),
+	name: project.name,
+	url: project.url,
+	startAt: startOfDay(project.startDate),
+	dueAt: endOfDay(project.targetDate),
+	closedAt: time(project.completedAt) ?? time(project.canceledAt),
+	progress: project.progress,
+	health: HEALTH[project.health ?? ''] ?? null
+});
+
+export const toMilestone = (milestone: LinearMilestone): Milestone => ({
+	key: linearKey(milestone.id),
+	name: milestone.name,
+	project: linearKey(milestone.project.id),
+	team: null,
+	dueAt: endOfDay(milestone.targetDate),
+	done: milestone.status === 'done',
+	progress: milestone.progress
+});
+
+export function toComment(comment: LinearComment): Comment {
+	const outsider = comment.externalUser;
+	const bot = comment.botActor;
+	const stranger = (id: string, name: string, avatarUrl: string | null, kind: Person['kind']) => ({
+		key: linearKey(id),
+		name,
+		handle: name,
+		avatarUrl,
+		kind,
+		active: true,
+		links: []
+	});
+	return {
+		key: linearKey(comment.id),
+		// An agent that has an account is a user as well. Only other integrations are just a bot.
+		author: comment.user
+			? toPerson(comment.user)
+			: bot
+				? stranger(bot.id ?? 'bot', bot.name ?? 'Integration', bot.avatarUrl, 'agent')
+				: outsider
+					? stranger(outsider.id, outsider.displayName, outsider.avatarUrl, 'human')
+					: null,
+		body: comment.body,
+		url: comment.url,
+		createdAt: Date.parse(comment.createdAt)
 	};
 }

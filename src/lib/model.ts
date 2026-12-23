@@ -23,6 +23,13 @@ export interface Connection {
 	viewerName: string;
 }
 
+/** What the browser needs to know before it can sync. */
+export interface Accounts {
+	connections: Connection[];
+	/** Handles of the accounts that are bots, as set on the server for the whole team. */
+	bots: string[];
+}
+
 export const connectionId = (c: Connection) => `${c.provider}:${c.workspaceId}:${c.viewerId}`;
 
 /** Keys are `<provider>:<id>`, so entities from several providers can share one collection. */
@@ -76,6 +83,7 @@ export interface WorkItem {
 	delegates: Key[];
 	team: Key | null;
 	projects: Key[];
+	milestone: Key | null;
 	labels: { name: string; color: string }[];
 	createdAt: number;
 	updatedAt: number;
@@ -106,6 +114,8 @@ export interface AgentRun {
 	key: Key;
 	item: Key | null;
 	agent: Key;
+	/** The account the agent used, where that is not its own. */
+	account: Key | null;
 	status: RunStatus;
 	summary: string | null;
 	url: string | null;
@@ -118,7 +128,10 @@ export interface AgentRun {
 export interface Person {
 	key: Key;
 	name: string;
+	/** What people type after the @ to reach them. */
+	handle: string;
 	avatarUrl: string | null;
+	/** Agents include the accounts a team marked as bots. */
 	kind: 'human' | 'agent';
 	active: boolean;
 	/** The same person at other providers. */
@@ -130,9 +143,43 @@ export interface Team {
 	name: string;
 }
 
+export type Health = 'on_track' | 'at_risk' | 'off_track';
+
 export interface Project {
 	key: Key;
 	name: string;
+	url: string | null;
+	/** Planned dates, not what came of them. */
+	startAt: number | null;
+	dueAt: number | null;
+	/** Done or canceled at. */
+	closedAt: number | null;
+	/** From 0 to 1, where the provider keeps count. */
+	progress: number | null;
+	/** What the team last reported. */
+	health: Health | null;
+}
+
+export interface Milestone {
+	key: Key;
+	name: string;
+	/** Linear's milestones belong to a project, GitHub's to a repository. */
+	project: Key | null;
+	team: Key | null;
+	dueAt: number | null;
+	done: boolean;
+	progress: number | null;
+}
+
+/** A message on an item. Loaded when someone opens the item, and not cached. */
+export interface Comment {
+	key: Key;
+	/** Null when the account was deleted. */
+	author: Person | null;
+	/** Markdown, as written. */
+	body: string;
+	url: string;
+	createdAt: number;
 }
 
 export interface Entities {
@@ -141,10 +188,20 @@ export interface Entities {
 	people: Person;
 	teams: Team;
 	projects: Project;
+	milestones: Milestone;
 }
 
 export type Collection = keyof Entities;
 
-export type Tables = { readonly [C in Collection]: ReadonlyMap<Key, Entities[C]> };
+export type Tables = {
+	readonly [C in Collection]: ReadonlyMap<Key, Entities[C]>;
+};
 
-export const COLLECTIONS: Collection[] = ['items', 'runs', 'people', 'teams', 'projects'];
+export const COLLECTIONS: Collection[] = [
+	'items',
+	'runs',
+	'people',
+	'teams',
+	'projects',
+	'milestones'
+];

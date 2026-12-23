@@ -1,4 +1,4 @@
-import type { Key, Tables, WorkItem } from './model.ts';
+import type { AgentRun, Key, Person, Tables, WorkItem } from './model.ts';
 
 export interface Unified {
 	tables: Tables;
@@ -9,13 +9,57 @@ export interface Unified {
 }
 
 /**
- * Merges what several providers know about the same person or item, so that nobody shows up twice and
- * no work is counted twice. Only the providers' own links count; nothing is guessed from names.
+ * Turns what the providers delivered into what the views show:
  *
- * The side that knows of the link wins. For issues synced between Linear and GitHub that is Linear,
- * which also has the richer planning data. Agent runs on the copy move over to the item that stays.
+ * - People and items that several providers know are merged, so that nobody shows up twice and no work
+ *   is counted twice. Only the providers' own links count; nothing is guessed from names. The side
+ *   that knows of the link wins. For issues synced between Linear and GitHub that is Linear, which
+ *   also has the richer planning data. Agent runs on the copy move to the item that stays.
+ * - Accounts the team marked as bots become agents. Being assigned to one is then a delegation, and
+ *   its pull requests count as agent runs.
  */
-export function unify(tables: Tables): Unified {
+export function unify(tables: Tables, isBot: (person: Person) => boolean = () => false): Unified {
+	const { aliases, copies } = findDuplicates(tables);
+	const current = (key: Key) => aliases.get(key) ?? key;
+
+	const agents = new Set<Key>();
+	for (const person of tables.people.values()) {
+		if (person.kind === 'agent' || isBot(person)) agents.add(current(person.key));
+	}
+
+	const people = new Map<Key, Person>();
+	for (const [key, person] of tables.people) {
+		if (aliases.has(key)) continue;
+		people.set(key, agents.has(key) ? { ...person, kind: 'agent' } : person);
+	}
+
+	const items = new Map<Key, WorkItem>();
+	for (const item of tables.items.values()) {
+		if (aliases.has(item.key)) continue;
+		const assignees = item.assignees.map(current);
+		const delegates = [item, ...(copies.get(item.key) ?? [])].flatMap((copy) => [
+			...copy.delegates.map(current),
+			...copy.assignees.map(current).filter((key) => agents.has(key))
+		]);
+		items.set(item.key, {
+			...item,
+			assignees: [...new Set(assignees)].filter((key) => !agents.has(key)),
+			delegates: [...new Set(delegates)]
+		});
+	}
+
+	const runs = new Map<Key, AgentRun>();
+	for (const [key, run] of tables.runs) {
+		// A bot's own account says more about who did the work than the tool it used.
+		const account = run.account && current(run.account);
+		const agent = account && agents.has(account) ? account : current(run.agent);
+		if (people.get(agent)?.kind === 'human') continue;
+		runs.set(key, { ...run, agent, item: run.item && current(run.item) });
+	}
+	return { tables: { ...tables, items, runs, people }, aliases, copies };
+}
+
+function findDuplicates(tables: Tables) {
 	const aliases = new Map<Key, Key>();
 	const copies = new Map<Key, WorkItem[]>();
 
@@ -37,28 +81,5 @@ export function unify(tables: Tables): Unified {
 			copies.set(item.key, [...(copies.get(item.key) ?? []), copy]);
 		}
 	}
-	if (!aliases.size) return { tables, aliases, copies };
-
-	const current = (key: Key) => aliases.get(key) ?? key;
-	const rename = (keys: Key[]) =>
-		keys.some((key) => aliases.has(key)) ? [...new Set(keys.map(current))] : keys;
-
-	const items = new Map<Key, WorkItem>();
-	for (const item of tables.items.values()) {
-		if (aliases.has(item.key)) continue;
-		const delegates = [item, ...(copies.get(item.key) ?? [])].flatMap((copy) => copy.delegates);
-		items.set(item.key, {
-			...item,
-			assignees: rename(item.assignees),
-			delegates: [...new Set(delegates.map(current))]
-		});
-	}
-	const runs = new Map(
-		[...tables.runs].map(([key, run]) => [
-			key,
-			{ ...run, agent: current(run.agent), item: run.item && current(run.item) }
-		])
-	);
-	const people = new Map([...tables.people].filter(([key]) => !aliases.has(key)));
-	return { tables: { ...tables, items, runs, people }, aliases, copies };
+	return { aliases, copies };
 }

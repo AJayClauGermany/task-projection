@@ -55,6 +55,12 @@ export async function callProvider<T>(
 	return { data: body.data, errors };
 }
 
+export function startOfDay(date: string | null | undefined): number | null {
+	if (!date) return null;
+	const [year, month, day] = date.slice(0, 10).split('-').map(Number);
+	return new Date(year, month - 1, day).getTime();
+}
+
 /** Due dates have no time or zone. An item is late once that day is over for the viewer. */
 export function endOfDay(date: string | null | undefined): number | null {
 	if (!date) return null;
@@ -66,6 +72,9 @@ export function endOfDay(date: string | null | undefined): number | null {
 export const gitHubNumberKey = (repository: string, number: number) =>
 	`github:${repository}#${number}`.toLowerCase();
 
+/** How many messages of an item are loaded. */
+export const COMMENTS = 50;
+
 export const isReviewName = (name: string) => /\breview|\bqa\b|\bverif/i.test(name);
 
 /** For providers where a status is only a name that a team made up. Null when it says nothing. */
@@ -74,7 +83,8 @@ export function statusFromName(name: string): Status | null {
 	if (isReviewName(name) || /\btest(ing)?\b/i.test(name)) return 'in_review';
 	if (/\b(not planned|won'?t|cancell?ed|duplicate|rejected)\b/i.test(name)) return 'canceled';
 	if (/\b(done|completed?|shipped|released|closed)\b/i.test(name)) return 'done';
-	if (/\b(progress|doing|started|active|develop(ing|ment)|building|working)\b/i.test(name)) return 'in_progress';
+	if (/\b(progress|doing|started|active|develop(ing|ment)|building|working)\b/i.test(name))
+		return 'in_progress';
 	if (/\b(triage|inbox|new)\b/i.test(name)) return 'triage';
 	if (/\b(backlog|icebox|later|someday|ideas?)\b/i.test(name)) return 'backlog';
 	if (/\b(to-?\s?do|ready|planned|next|blocked|on hold)\b/i.test(name)) return 'todo';

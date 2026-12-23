@@ -1,4 +1,4 @@
-import type { AgentRun, WorkItem } from './model.ts';
+import type { AgentRun, Person, WorkItem } from './model.ts';
 
 /** Builders for tests: a valid entity with only the interesting fields spelled out. */
 export const anItem = (fields: Partial<WorkItem> = {}): WorkItem => ({
@@ -15,6 +15,7 @@ export const anItem = (fields: Partial<WorkItem> = {}): WorkItem => ({
 	delegates: [],
 	team: null,
 	projects: [],
+	milestone: null,
 	labels: [],
 	createdAt: 0,
 	updatedAt: 0,
@@ -30,6 +31,7 @@ export const aRun = (fields: Partial<AgentRun> = {}): AgentRun => ({
 	key: 'linear:r1',
 	item: 'linear:1',
 	agent: 'linear:agent',
+	account: null,
 	status: 'done',
 	summary: null,
 	url: null,
@@ -37,5 +39,16 @@ export const aRun = (fields: Partial<AgentRun> = {}): AgentRun => ({
 	updatedAt: 0,
 	startedAt: 0,
 	endedAt: null,
+	...fields
+});
+
+export const aPerson = (fields: Partial<Person> = {}): Person => ({
+	key: 'linear:ada',
+	name: 'Ada',
+	handle: 'ada',
+	avatarUrl: null,
+	kind: 'human',
+	active: true,
+	links: [],
 	...fields
 });

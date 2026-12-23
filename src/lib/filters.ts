@@ -19,6 +19,7 @@ export interface Filters {
 	text: string;
 	sources: Provider[];
 	teams: Key[];
+	/** Projects and milestones. */
 	projects: Key[];
 	people: Key[];
 	statuses: Status[];
@@ -112,7 +113,10 @@ export function applyFilters(
 		if (!isOpen(item.status) && (item.closedAt ?? 0) < from) return false;
 		if (sources.size && !sources.has(item.provider)) return false;
 		if (teams.size && !(item.team && teams.has(item.team))) return false;
-		if (projects.size && !item.projects.some((key) => projects.has(key))) return false;
+		if (projects.size) {
+			const inProject = item.projects.some((key) => projects.has(key));
+			if (!inProject && !(item.milestone && projects.has(item.milestone))) return false;
+		}
 		if (statuses.size && !statuses.has(item.status)) return false;
 		if (labels.size && !item.labels.some((label) => labels.has(label.name))) return false;
 		if (filters.involvement !== 'all') {

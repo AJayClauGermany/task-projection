@@ -1,13 +1,25 @@
-import type { Connection } from '../../model.ts';
-import { RateLimitError, SignedOutError, type Batch, type PullResult, type TaskSource } from '../types.ts';
-import { callProvider, HISTORY_MS, nextPage, type Page } from '../common.ts';
+import type { Comment, Connection, Key } from '../../model.ts';
+import {
+	RateLimitError,
+	SignedOutError,
+	type Batch,
+	type PullResult,
+	type TaskSource
+} from '../types.ts';
+import { callProvider, COMMENTS, HISTORY_MS, nextPage, type Page } from '../common.ts';
 import {
 	linearKey,
 	toAgentRun,
+	toComment,
+	toMilestone,
 	toPerson,
+	toProject,
 	toWorkItem,
 	type LinearAgentSession,
+	type LinearComment,
 	type LinearIssue,
+	type LinearMilestone,
+	type LinearProject,
 	type LinearState,
 	type LinearUser
 } from './normalize.ts';
@@ -48,22 +60,40 @@ export class LinearSource implements TaskSource {
 				message: 'Agent sessions could not be loaded from Linear.'
 			});
 		}
-		return { cursor: JSON.stringify({ issues, sessions } satisfies Cursor), missing };
+		return {
+			cursor: JSON.stringify({ issues, sessions } satisfies Cursor),
+			missing
+		};
+	}
+
+	async comments(item: Key): Promise<Comment[]> {
+		const { data } = await callProvider<{
+			issue: { comments: { nodes: LinearComment[] } };
+		}>('linear', 'comments', {
+			id: item.slice(linearKey('').length),
+			first: COMMENTS
+		});
+		return data.issue.comments.nodes.map(toComment).sort((a, b) => a.createdAt - b.createdAt);
 	}
 
 	async #pullDirectory(emit: (batch: Batch) => void) {
-		const [users, teams, states, projects] = await Promise.all([
+		const [users, teams, states, projects, milestones] = await Promise.all([
 			collect<LinearUser>('users', 'users'),
 			collect<{ id: string; key: string; name: string }>('teams', 'teams'),
 			collect<LinearState>('states', 'workflowStates'),
-			collect<{ id: string; name: string }>('projects', 'projects')
+			collect<LinearProject>('projects', 'projects'),
+			collect<LinearMilestone>('milestones', 'projectMilestones')
 		]);
 		this.#states = new Map(states.map((state) => [state.id, state]));
 		this.#directoryAt = Date.now();
 		emit({
 			people: users.map(toPerson),
-			teams: teams.map((team) => ({ key: linearKey(team.id), name: team.name })),
-			projects: projects.map((project) => ({ key: linearKey(project.id), name: project.name }))
+			teams: teams.map((team) => ({
+				key: linearKey(team.id),
+				name: team.name
+			})),
+			projects: projects.map(toProject),
+			milestones: milestones.map(toMilestone)
 		});
 	}
 
@@ -81,7 +111,9 @@ export class LinearSource implements TaskSource {
 		let newest = since ?? historyStart;
 		const variables = { first: since ? 50 : 100, filter };
 		for await (const nodes of pages<LinearIssue>('issues', 'issues', variables)) {
-			const batch = { items: [], removedItems: [] } as Required<Pick<Batch, 'items' | 'removedItems'>>;
+			const batch = { items: [], removedItems: [] } as Required<
+				Pick<Batch, 'items' | 'removedItems'>
+			>;
 			for (const issue of nodes) {
 				if (issue.updatedAt > newest) newest = issue.updatedAt;
 				const item = toWorkItem(issue, this.#states);

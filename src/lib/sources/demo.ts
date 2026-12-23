@@ -1,7 +1,12 @@
 import type {
 	AgentRun,
+	Comment,
 	Connection,
+	Health,
+	Key,
+	Milestone,
 	Person,
+	Project,
 	RunStatus,
 	Status,
 	StatusSpan,
@@ -20,13 +25,63 @@ export const DEMO_CONNECTION: Connection = {
 	viewerName: 'You'
 };
 
+/** An ordinary account, which the team uses for its bot. */
+const BOT = 'Acme Bot';
+export const DEMO_BOTS = ['acme-bot'];
+
 const HUMANS = ['Amara', 'Bastian', 'Chiyo', 'Dario', 'Elif', 'Femi'];
 const AGENTS = ['Coding agent', 'Triage agent', 'Docs agent'];
 const TEAMS = [
 	{ id: 'WEB', name: 'Web', projects: ['Checkout redesign', 'Accessibility'] },
-	{ id: 'API', name: 'Platform', projects: ['Public API v2', 'Cost reduction'] },
+	{
+		id: 'API',
+		name: 'Platform',
+		projects: ['Public API v2', 'Cost reduction']
+	},
 	{ id: 'MOB', name: 'Mobile', projects: ['Offline mode'] }
 ];
+/** In days from today. */
+const PLANS: Record<
+	string,
+	{
+		start?: number;
+		due?: number;
+		health?: Health;
+		milestones: [string, number][];
+	}
+> = {
+	'Checkout redesign': {
+		start: -60,
+		due: 24,
+		health: 'on_track',
+		milestones: [
+			['Design approved', -35],
+			['Beta', 6],
+			['Launch', 24]
+		]
+	},
+	Accessibility: {
+		start: -30,
+		due: 45,
+		health: 'on_track',
+		milestones: [['Audit passed', 40]]
+	},
+	'Public API v2': {
+		start: -75,
+		due: 12,
+		health: 'at_risk',
+		milestones: [
+			['Feature complete', -4],
+			['General availability', 12]
+		]
+	},
+	'Cost reduction': {
+		start: -50,
+		due: -5,
+		milestones: [['Move to spot instances', -12]]
+	},
+	'Offline mode': { milestones: [['Prototype', 18]] }
+};
 const LABELS = [
 	{ name: 'Bug', color: '#dc3c3d' },
 	{ name: 'Feature', color: '#6a4ce2' },
@@ -78,9 +133,43 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 	const key = (id: string) => `demo:${id}`;
 
 	const people: Person[] = [
-		...HUMANS.map((name) => ({ name, kind: 'human' as const })),
+		...[...HUMANS, BOT].map((name) => ({ name, kind: 'human' as const })),
 		...AGENTS.map((name) => ({ name, kind: 'agent' as const }))
-	].map(({ name, kind }) => ({ key: key(name), name, kind, avatarUrl: null, active: true, links: [] }));
+	].map(({ name, kind }) => ({
+		key: key(name),
+		name,
+		handle: name.toLowerCase().replaceAll(' ', '-'),
+		kind,
+		avatarUrl: null,
+		active: true,
+		links: []
+	}));
+
+	const projects: Project[] = [];
+	const milestones: Milestone[] = [];
+	for (const [name, plan] of Object.entries(PLANS)) {
+		projects.push({
+			key: key(name),
+			name,
+			url: null,
+			startAt: plan.start === undefined ? null : now + plan.start * DAY,
+			dueAt: plan.due === undefined ? null : now + plan.due * DAY,
+			closedAt: null,
+			progress: null,
+			health: plan.health ?? null
+		});
+		for (const [title, due] of plan.milestones) {
+			milestones.push({
+				key: key(`${name}/${title}`),
+				name: title,
+				project: key(name),
+				team: null,
+				dueAt: now + due * DAY,
+				done: due < -20,
+				progress: null
+			});
+		}
+	}
 
 	const items: WorkItem[] = [];
 	const runs: AgentRun[] = [];
@@ -120,7 +209,13 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 		if (status !== 'triage' && status !== 'backlog') before('backlog', between(1, 14) * DAY);
 
 		const work = history.find((span) => span.status === 'in_progress');
-		const agent = key(delegated ? (next() < 0.7 ? AGENTS[0] : pick(AGENTS)) : AGENTS[0]);
+		const agent = key(next() < 0.5 ? BOT : next() < 0.6 ? AGENTS[0] : pick(AGENTS));
+		const project = next() < 0.8 ? key(pick(team.projects)) : null;
+		// Finished work belongs to the milestones that are already over.
+		const plan = milestones.filter(
+			(m) => m.project === project && m.done === (closed && next() < 0.5)
+		);
+		const responsible = worked || next() < 0.6 ? [key(pick(HUMANS))] : [];
 		const item: WorkItem = {
 			key: key(`item-${i}`),
 			provider: 'demo',
@@ -131,10 +226,12 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 			statusName: STATUS_NAMES[status],
 			priority: Math.floor(between(0, 5)),
 			estimate: pick([null, 1, 2, 3, 5]),
-			assignees: worked || next() < 0.6 ? [key(pick(HUMANS))] : [],
-			delegates: delegated ? [agent] : [],
+			// The provider does not know that the bot's account is one: it is just another assignee.
+			assignees: delegated && agent === key(BOT) ? [...responsible, agent] : responsible,
+			delegates: delegated && agent !== key(BOT) ? [agent] : [],
 			team: key(team.id),
-			projects: next() < 0.8 ? [key(pick(team.projects))] : [],
+			projects: project ? [project] : [],
+			milestone: plan.length ? pick(plan).key : null,
 			labels: next() < 0.7 ? [pick(LABELS)] : [],
 			createdAt: history[0].from,
 			updatedAt: lastChange,
@@ -159,6 +256,7 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 				key: key(`run-${i}`),
 				item: item.key,
 				agent,
+				account: null,
 				status: runStatus,
 				summary: {
 					queued: null,
@@ -182,8 +280,42 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 		runs,
 		people,
 		teams: TEAMS.map((team) => ({ key: key(team.id), name: team.name })),
-		projects: TEAMS.flatMap((team) => team.projects.map((name) => ({ key: key(name), name })))
+		projects,
+		milestones
 	};
+}
+
+function demoComments({ items, runs, people }: ReturnType<typeof demoData>, key: Key): Comment[] {
+	const item = items.find((candidate) => candidate.key === key);
+	const run = runs.find((candidate) => candidate.item === key);
+	const agent = people.find((person) => person.key === run?.agent);
+	const owner = people.find((person) => person.key === item?.assignees[0]);
+	if (!run || !agent || !owner) return [];
+	const colleague = people.find((person) => person.kind === 'human' && person !== owner)!;
+
+	const start = run.startedAt ?? run.createdAt;
+	const say = (id: number, author: Person, body: string, at: number): Comment => ({
+		key: `${key}/${id}`,
+		author,
+		body,
+		url: '#',
+		createdAt: at
+	});
+	const comments = [
+		say(
+			1,
+			colleague,
+			`@${owner.handle} do we still want this before the release?`,
+			start - 3 * HOUR
+		),
+		say(2, owner, `Yes. @${agent.handle} please take this one and keep the change small.`, start)
+	];
+	if (run.status === 'needs_input') {
+		comments.push(say(3, agent, `@${owner.handle} ${run.summary}`, run.updatedAt));
+	} else if (run.status !== 'running' && run.summary) {
+		comments.push(say(3, agent, run.summary, run.updatedAt));
+	}
+	return comments;
 }
 
 /** Made-up data, so the app can be tried without an account. */
@@ -191,8 +323,14 @@ export class DemoSource implements TaskSource {
 	readonly connection = DEMO_CONNECTION;
 	readonly persist = false;
 
+	readonly #data = demoData(Date.now());
+
+	async comments(key: Key): Promise<Comment[]> {
+		return demoComments(this.#data, key);
+	}
+
 	async pull(cursor: string | null, emit: (batch: Batch) => void): Promise<PullResult> {
-		if (!cursor) emit(demoData(Date.now()));
+		if (!cursor) emit(this.#data);
 		return { cursor: 'done', missing: [] };
 	}
 }
