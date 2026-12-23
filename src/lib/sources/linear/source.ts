@@ -1,23 +1,19 @@
 import type { Connection } from '../../model.ts';
 import { RateLimitError, SignedOutError, type Batch, type PullResult, type TaskSource } from '../types.ts';
+import { callProvider, HISTORY_MS, nextPage, type Page } from '../common.ts';
 import {
 	linearKey,
 	toAgentRun,
+	toPerson,
 	toWorkItem,
 	type LinearAgentSession,
 	type LinearIssue,
-	type LinearState
+	type LinearState,
+	type LinearUser
 } from './normalize.ts';
 
-/** How far back a full load goes for finished issues and agent sessions. */
-const HISTORY_MS = 90 * 24 * 60 * 60 * 1000;
 /** People, teams, states and projects change rarely, so not every pull fetches them. */
 const DIRECTORY_TTL_MS = 10 * 60 * 1000;
-
-interface Page<T> {
-	pageInfo: { hasNextPage: boolean; endCursor: string | null };
-	nodes: T[];
-}
 
 /** Newest `updatedAt` seen per stream. Taken from Linear's data, so clock skew cannot lose changes. */
 interface Cursor {
@@ -57,13 +53,7 @@ export class LinearSource implements TaskSource {
 
 	async #pullDirectory(emit: (batch: Batch) => void) {
 		const [users, teams, states, projects] = await Promise.all([
-			collect<{
-				id: string;
-				displayName: string;
-				avatarUrl: string | null;
-				app: boolean;
-				active: boolean;
-			}>('users', 'users'),
+			collect<LinearUser>('users', 'users'),
 			collect<{ id: string; key: string; name: string }>('teams', 'teams'),
 			collect<LinearState>('states', 'workflowStates'),
 			collect<{ id: string; name: string }>('projects', 'projects')
@@ -71,13 +61,7 @@ export class LinearSource implements TaskSource {
 		this.#states = new Map(states.map((state) => [state.id, state]));
 		this.#directoryAt = Date.now();
 		emit({
-			people: users.map((user) => ({
-				key: linearKey(user.id),
-				name: user.displayName,
-				avatarUrl: user.avatarUrl,
-				kind: user.app ? 'agent' : 'human',
-				active: user.active
-			})),
+			people: users.map(toPerson),
 			teams: teams.map((team) => ({ key: linearKey(team.id), name: team.name })),
 			projects: projects.map((project) => ({ key: linearKey(project.id), name: project.name }))
 		});
@@ -127,10 +111,12 @@ export class LinearSource implements TaskSource {
 async function* pages<T>(operation: string, field: string, variables: object = {}) {
 	let after: string | null = null;
 	do {
-		const data: Record<string, Page<T>> = await request(operation, { ...variables, after });
-		const page = data[field];
-		yield page.nodes;
-		after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+		const { data } = await callProvider<Record<string, Page<T>>>('linear', operation, {
+			...variables,
+			after
+		});
+		yield data[field].nodes;
+		after = nextPage(data[field]);
 	} while (after);
 }
 
@@ -138,23 +124,4 @@ async function collect<T>(operation: string, field: string): Promise<T[]> {
 	const all: T[] = [];
 	for await (const nodes of pages<T>(operation, field)) all.push(...nodes);
 	return all;
-}
-
-async function request(operation: string, variables: object) {
-	const response = await fetch(`/api/linear/${operation}`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(variables)
-	});
-	if (response.status === 401) throw new SignedOutError('Not connected to Linear');
-	if (response.status === 429) {
-		const seconds = Number(response.headers.get('retry-after'));
-		throw new RateLimitError((seconds > 0 ? seconds : 60) * 1000);
-	}
-	const body = await response.json().catch(() => null);
-	if (!response.ok || !body?.data) {
-		const reason = body?.errors?.[0]?.message ?? body?.message ?? `HTTP ${response.status}`;
-		throw new Error(`Linear: ${reason}`);
-	}
-	return body.data;
 }

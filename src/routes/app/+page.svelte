@@ -1,22 +1,13 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { remember, remembered } from '#lib/client/accounts.ts';
 	import Dashboard from '#lib/components/Dashboard.svelte';
 	import type { Connection } from '#lib/model.ts';
 
-	const REMEMBERED = 'tp:connections';
-
 	let connections = $state.raw(remembered());
 	let failed = $state(false);
-
-	/** Opening with the accounts of the last visit shows cached data without waiting for the server. */
-	function remembered(): Connection[] | null {
-		try {
-			return JSON.parse(localStorage.getItem(REMEMBERED) ?? 'null');
-		} catch {
-			return null;
-		}
-	}
 
 	async function load() {
 		failed = false;
@@ -25,13 +16,14 @@
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 			const current: Connection[] = await response.json();
 			if (!current.length) {
-				localStorage.removeItem(REMEMBERED);
+				await remember([]);
 				await goto(resolve('/'), { replace: true });
 				return;
 			}
-			const text = JSON.stringify(current);
-			if (text !== JSON.stringify(connections)) connections = current;
-			localStorage.setItem(REMEMBERED, text);
+			// First, so that the dashboard of an account that is gone closes its cache.
+			if (JSON.stringify(current) !== JSON.stringify(connections)) connections = current;
+			await tick();
+			await remember(current);
 		} catch {
 			failed = true;
 		}

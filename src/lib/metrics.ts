@@ -25,8 +25,9 @@ export const lastDays = (days: number, now: number): Period => ({
 const overlap = (from: number, to: number, period: Period) =>
 	Math.max(0, Math.min(to, period.to) - Math.max(from, period.from));
 
-/** Whoever does the work: the agent when the item is delegated, otherwise the assignee. */
-export const worker = (item: WorkItem) => item.delegate ?? item.assignee;
+/** Whoever does the work: the agents when the item is delegated, otherwise the assignees. */
+export const workers = (item: WorkItem) =>
+	item.delegates.length ? item.delegates : item.assignees;
 
 /** Elapsed (not necessarily hands-on) time the item spent in progress during the period. */
 export function timeInProgress(item: WorkItem, period: Period): number {
@@ -151,8 +152,7 @@ export function personStats(items: WorkItem[], runs: RunsByItem, period: Period)
 	};
 
 	for (const item of items) {
-		const who = worker(item);
-		if (who) {
+		for (const who of workers(item)) {
 			const entry = of(who);
 			if (isOpen(item.status)) entry.open++;
 			if (item.status === 'in_progress') entry.inProgress++;
@@ -160,7 +160,9 @@ export function personStats(items: WorkItem[], runs: RunsByItem, period: Period)
 			if (doneIn(item, period)) entry.done++;
 			entry.timeInProgress += timeInProgress(item, period);
 		}
-		if (item.delegate && item.assignee && isOpen(item.status)) of(item.assignee).delegated++;
+		if (item.delegates.length && isOpen(item.status)) {
+			for (const person of item.assignees) of(person).delegated++;
+		}
 
 		for (const run of runs.get(item.key) ?? []) {
 			if ((run.endedAt ?? run.updatedAt) < period.from && run.status !== 'running') continue;

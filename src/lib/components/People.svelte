@@ -36,7 +36,7 @@
 			...stats,
 			id: stats.person,
 			name: people.get(stats.person)?.name ?? 'Unknown',
-			namePerson: people.get(stats.person)
+			namePeople: [people.get(stats.person)].filter((person) => person !== undefined)
 		}))
 	);
 </script>
@@ -44,7 +44,8 @@
 <div class="people">
 	<div class="table"><SortableGrid {rows} {columns} sortBy="open" order="desc" {onopen} /></div>
 	<p>
-		Delegated items count for the agent that works on them. Time in progress is elapsed time in an "In
+		Delegated items count for the agent that works on them, and items with several assignees for each
+		of them. Time in progress is elapsed time in an "In
 		progress" status, added up over items, so it includes nights and parallel work. It is not hours
 		worked.
 	</p>

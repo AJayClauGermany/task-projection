@@ -1,10 +1,11 @@
 import {
 	COLLECTIONS,
 	connectionId,
+	PROVIDERS,
 	type Collection,
 	type Connection,
-	type Entities,
-	type Key
+	type Key,
+	type Tables
 } from '../model.ts';
 import { openSource } from '../sources/index.ts';
 import { RateLimitError, SignedOutError, type Batch, type TaskSource } from '../sources/types.ts';
@@ -16,12 +17,19 @@ const FULL_SYNC_MS = 24 * 60 * 60 * 1000;
 /** During a long first load, redraw at most this often. */
 const COMMIT_MS = 400;
 
-type Tables = { [C in Collection]: ReadonlyMap<Key, Entities[C]> };
-
 interface Feed {
 	source: TaskSource;
 	cache: Cache | null;
 	meta: CacheMeta | null;
+	/** Not to be pulled before this time, because the provider asked for a pause. */
+	pausedUntil: number;
+}
+
+export interface Problem {
+	connection: Connection;
+	message: string;
+	/** Only a new login helps. */
+	signedOut?: boolean;
 }
 
 const emptyTables = (): Tables => ({
@@ -38,10 +46,10 @@ export class Workspace {
 	/** True once there is something to show, from the cache or the network. */
 	ready = $state(false);
 	syncing = $state(false);
+	/** When the provider that is furthest behind was last read. */
 	syncedAt = $state<number | null>(null);
-	error = $state<string | null>(null);
-	warnings = $state.raw<string[]>([]);
-	signedOut = $state(false);
+	/** What went wrong in the last sync. One provider failing does not hold up the others. */
+	problems = $state.raw<Problem[]>([]);
 	/** Ticks once a minute so that running durations move. */
 	now = $state(Date.now());
 
@@ -52,6 +60,11 @@ export class Workspace {
 	#stopped = false;
 
 	constructor(readonly connections: Connection[]) {}
+
+	/** No provider accepts its login any more. */
+	get signedOut() {
+		return this.problems.filter((problem) => problem.signedOut).length === this.connections.length;
+	}
 
 	/** Shows cached data, then syncs. Returns a function that stops everything. */
 	start(): () => void {
@@ -81,50 +94,58 @@ export class Workspace {
 			const cache = source.persist ? await Cache.open(connectionId(connection)) : null;
 			const cached = await cache?.read().catch(() => null);
 			if (cached) this.#pending.push(cached.batch);
-			feeds.push({ source, cache, meta: cached?.meta ?? null });
+			feeds.push({ source, cache, meta: cached?.meta ?? null, pausedUntil: 0 });
 		}
 		if (this.#stopped) return;
 		this.#feeds = feeds;
 		this.#commit();
-		if (feeds.some((feed) => feed.meta)) {
-			this.ready = true;
-			this.syncedAt = Math.min(...feeds.map((feed) => feed.meta?.syncedAt ?? 0)) || null;
-		}
+		if (feeds.some((feed) => feed.meta)) this.ready = true;
+		this.#updateSyncedAt();
+	}
+
+	#updateSyncedAt() {
+		this.syncedAt = Math.min(...this.#feeds.map((feed) => feed.meta?.syncedAt ?? 0)) || null;
 	}
 
 	async sync({ full = false } = {}): Promise<void> {
-		if (this.syncing || this.#stopped || this.signedOut || !this.#feeds.length) return;
+		if (this.syncing || this.#stopped || !this.#feeds.length) return;
 		clearTimeout(this.#timer);
 		this.syncing = true;
-		let wait = POLL_MS;
-		const warnings: string[] = [];
-		try {
-			for (const feed of this.#feeds) warnings.push(...(await this.#pull(feed, full)));
-			this.error = null;
-			this.syncedAt = Date.now();
-		} catch (cause) {
-			if (cause instanceof SignedOutError) {
-				this.signedOut = true;
-			} else if (cause instanceof RateLimitError) {
-				wait = Math.max(wait, cause.retryAfterMs);
-				this.error = 'The task provider is rate limiting us. Updates will resume shortly.';
-			} else {
-				this.error = cause instanceof Error ? cause.message : String(cause);
-			}
-		} finally {
-			this.#commit();
-			this.ready = true;
-			this.warnings = warnings;
-			this.syncing = false;
-			if (!this.#stopped && !this.signedOut) this.#schedule(wait);
-		}
+		const problems = await Promise.all(this.#feeds.map((feed) => this.#syncFeed(feed, full)));
+		this.#commit();
+		this.ready = true;
+		this.problems = problems.flat();
+		this.#updateSyncedAt();
+		this.syncing = false;
+		if (!this.#stopped && !this.signedOut) this.#schedule();
 	}
 
-	#schedule(wait: number) {
+	#schedule() {
 		this.#timer = setTimeout(() => {
 			// A hidden tab stops polling. Coming back to it syncs at once.
 			if (document.visibilityState === 'visible') void this.sync();
-		}, wait);
+		}, POLL_MS);
+	}
+
+	/** Never throws: whatever goes wrong with one provider becomes a problem to show. */
+	async #syncFeed(feed: Feed, full: boolean): Promise<Problem[]> {
+		const { connection } = feed.source;
+		const { label } = PROVIDERS[connection.provider];
+		const before = this.problems.filter((problem) => problem.connection === connection);
+		if (before.some((problem) => problem.signedOut) || Date.now() < feed.pausedUntil) return before;
+		try {
+			return (await this.#pull(feed, full)).map((message) => ({ connection, message }));
+		} catch (cause) {
+			if (cause instanceof SignedOutError) {
+				return [{ connection, message: `${label} needs a new login.`, signedOut: true }];
+			}
+			if (cause instanceof RateLimitError) {
+				feed.pausedUntil = Date.now() + cause.retryAfterMs;
+				const message = `${label} is limiting our requests. Its updates resume shortly.`;
+				return [{ connection, message }];
+			}
+			return [{ connection, message: cause instanceof Error ? cause.message : String(cause) }];
+		}
 	}
 
 	async #pull(feed: Feed, forceFull: boolean): Promise<string[]> {
@@ -158,7 +179,7 @@ export class Workspace {
 			// Storage is full or was closed. The data in memory is still right, so carry on uncached.
 			feed.cache = null;
 		}
-		return missing.map((part) => part.message);
+		return [...new Set(missing.map((part) => part.message))];
 	}
 
 	#commit() {

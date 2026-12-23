@@ -7,6 +7,7 @@ describe('URL', () => {
 	test('round trips every filter', () => {
 		const filters: Filters = {
 			text: 'a & b',
+			sources: ['github'],
 			teams: ['linear:t1', 'linear:t2'],
 			projects: ['linear:p'],
 			people: ['linear:u'],
@@ -20,17 +21,17 @@ describe('URL', () => {
 
 	test('defaults leave no trace, and unknown values fall back', () => {
 		expect(writeFilters({ ...NO_FILTERS }).toString()).toBe('');
-		expect(readFilters(new URLSearchParams('days=5&who=x&status=nope'))).toEqual(NO_FILTERS);
+		expect(readFilters(new URLSearchParams('days=5&who=x&status=nope&source=jira'))).toEqual(NO_FILTERS);
 	});
 });
 
 describe('applyFilters', () => {
 	const items = [
-		anItem({ key: 'mine', assignee: 'me', team: 't1', title: 'Fix login page' }),
-		anItem({ key: 'delegated', assignee: 'me', delegate: 'bot', team: 't2' }),
-		anItem({ key: 'ran', assignee: 'you', labels: [{ name: 'Bug', color: '' }] }),
+		anItem({ key: 'mine', assignees: ['me'], team: 't1', title: 'Fix login page' }),
+		anItem({ key: 'delegated', assignees: ['me'], delegates: ['bot'], team: 't2' }),
+		anItem({ key: 'ran', assignees: ['you', 'us'], labels: [{ name: 'Bug', color: '' }] }),
 		anItem({ key: 'old', status: 'done', closedAt: 10 }),
-		anItem({ key: 'recent', status: 'done', closedAt: 100 })
+		anItem({ key: 'recent', provider: 'github', status: 'done', closedAt: 100 })
 	];
 	const runs = groupRuns([aRun({ item: 'ran', agent: 'helper' })]);
 	const keys = (filters: Partial<Filters>) =>
@@ -43,6 +44,7 @@ describe('applyFilters', () => {
 		expect(keys({ people: ['me'] })).toEqual(['mine', 'delegated']);
 		expect(keys({ people: ['bot'] })).toEqual(['delegated']);
 		expect(keys({ people: ['helper'] })).toEqual(['ran']);
+		expect(keys({ people: ['us'] })).toEqual(['ran']);
 	});
 	test('splits by agent involvement', () => {
 		expect(keys({ involvement: 'agent' })).toEqual(['delegated', 'ran']);
@@ -52,5 +54,6 @@ describe('applyFilters', () => {
 		expect(keys({ people: ['me'], teams: ['t2'] })).toEqual(['delegated']);
 		expect(keys({ labels: ['Bug'] })).toEqual(['ran']);
 		expect(keys({ text: 'LOGIN fix' })).toEqual(['mine']);
+		expect(keys({ sources: ['github'] })).toEqual(['recent']);
 	});
 });

@@ -1,14 +1,15 @@
 import { redirect } from '@sveltejs/kit';
-import { clearSession, readSession } from '#lib/server/linear/connection.ts';
-import { revokeToken } from '#lib/server/linear/oauth.ts';
+import { findProvider } from '#lib/server/providers.ts';
+import { clearSession, readSession } from '#lib/server/session.ts';
 import type { RequestHandler } from './$types';
 
-export const POST: RequestHandler = async ({ cookies }) => {
-	const session = await readSession(cookies);
-	clearSession(cookies);
+export const POST: RequestHandler = async ({ request, cookies }) => {
+	const provider = findProvider((await request.formData()).get('provider'));
+	const session = await readSession(cookies, provider);
+	clearSession(cookies, provider);
 	if (session?.kind === 'oauth') {
-		// Best effort: the local logout must succeed even when Linear is down.
-		await revokeToken(session.tokens.accessToken).catch(() => {});
+		// Best effort: the local logout must succeed even when the provider is down.
+		await provider.revoke(session.tokens.accessToken).catch(() => {});
 	}
-	redirect(303, '/');
+	redirect(303, '/?accounts');
 };

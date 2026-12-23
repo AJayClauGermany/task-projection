@@ -1,7 +1,6 @@
 # Task Projection
 
-One view of what a team's people and LLM agents are working on. It reads tasks from Linear today; the
-data model is provider-neutral so that GitHub Issues and others can be added.
+One view of what a team's people and LLM agents are working on, across Linear and GitHub Issues.
 
 Built with SvelteKit 3 and [SVAR](https://svar.dev/svelte/) components. Runs on Vercel or Cloudflare
 Workers, without a database.
@@ -13,15 +12,28 @@ pnpm install
 pnpm dev
 ```
 
-`/demo` works right away with made-up data. To connect Linear, copy `.env.example` to `.env` and set:
+`/demo` works right away with made-up data. To connect a tool, copy `.env.example` to `.env` and set:
 
 | Variable | Needed for |
 | --- | --- |
 | `SESSION_SECRET` | Any real login. Generate with `openssl rand -base64 32`. |
 | `LINEAR_CLIENT_ID` | "Continue with Linear". Create an [OAuth app](https://linear.app/settings/api/applications/new) with the callback URL `<origin>/auth/linear/callback`. |
 | `LINEAR_CLIENT_SECRET` | Optional, because the login uses PKCE. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | "Continue with GitHub". See below. |
 
-With only `SESSION_SECRET`, people can still connect with a personal Linear API key.
+With only `SESSION_SECRET`, people can still connect with a personal Linear API key or GitHub token.
+
+### GitHub App
+
+Register a [GitHub App](https://github.com/settings/apps/new), not an OAuth app, whose `repo` scope would
+include write access:
+
+- Callback URL `<origin>/auth/github/callback`; no webhook.
+- Repository permissions, read-only: Issues, Pull requests.
+- Organization permissions, read-only: Projects. This lets it use the status on your project boards.
+
+Then install it on the repositories to show. Personal
+[fine-grained tokens](https://github.com/settings/personal-access-tokens/new) need the same permissions.
 
 ## Views
 
@@ -33,40 +45,60 @@ With only `SESSION_SECRET`, people can still connect with a personal Linear API 
 Filters live in the URL, so any view can be shared as a link. Each person can also save views, which
 are stored in their browser.
 
+With both tools connected, a source filter appears. People and issues that Linear itself links to GitHub
+are merged: a synced issue shows once, as the Linear issue, with the agent work from both sides.
+
 ### What the time numbers mean
 
-Linear has no time tracking. Times are derived from its status history and agent sessions:
+Neither tool tracks time. Times are derived from status history and agent sessions:
 
 - **Time in progress** is elapsed time in an "In progress" status, including nights and weekends. It
-  is not hours worked. All of it goes to the current delegate or assignee, even after a reassignment.
+  is not hours worked. All of it goes to the current delegates or assignees, even after a reassignment.
 - **Session time** runs from the start to the end of an agent session. For a session that is waiting
-  for input, it stops at the last activity.
-- **In review** is recognized by name ("review", "QA", "verify"), as Linear has no such category.
+  for input, it stops at the last activity. GitHub does not report it.
+
+## What is common and what is specific
+
+| | Common | Linear | GitHub |
+| --- | --- | --- | --- |
+| Login | Cookie, OAuth with PKCE, personal key | Refresh tokens can be reused briefly | Refresh tokens work once, so one request at a time renews. A repository must be opened to the app |
+| Scope | One list of teams | Workspace with teams | No workspace. Repositories play the part of teams |
+| Status | Seven statuses | Workflow state types; "In review" by name | Issue status, else project board status by name, else pull requests and assignees |
+| Status history | Spans per status | Complete | From board moves; without a board only assignments and pull requests |
+| People | Several assignees, several agents | One of each | Several of each. Known only once they appear on an issue |
+| Agent work | Runs with a status | Agent sessions, with times and "needs input" | Linked pull requests by a bot or from an agent's branch (`claude/`, `codex/`, `cursor/`, `devin/`) |
+| Projects | Several per item | One | Project boards and the milestone |
+| Priority, estimate | 0 to 4, a number | Built in | Issue field, board field or label, by name |
+| Due date | End of that day | Built in | "Target date" field, else the milestone's |
+| Changes | Every minute, all daily | One query | Per changed repository. Open issues again every 15 minutes, because board moves may not count as a change |
 
 ## How it works
 
 ```
-browser                                      server (stateless)         Linear
-Workspace ── LinearSource ── /api/linear/* ── adds token, streams ───── GraphQL
-   │  └── IndexedDB cache
-   └── filters, metrics, views (all in memory)
+browser                                          server (stateless)          provider
+Workspace ─┬─ LinearSource ─┬─ /api/<provider>/* ── adds token, streams ──── GraphQL
+   │       └─ GitHubSource ─┘
+   │  └── IndexedDB cache, one per account
+   └── unify, filters, metrics, views (all in memory)
 ```
 
-- The dashboard is a static page. The server only handles login and forwards six fixed, read-only
-  queries (`src/lib/server/linear/operations.ts`), passing responses through unparsed.
+- The dashboard is a static page. The server only handles login and forwards fixed, read-only queries
+  (`operations.ts` of each provider), passing responses through unparsed.
 - The browser loads all open issues plus 90 days of finished ones, caches them, and then asks only for
   changes once a minute while the tab is visible. Filtering never touches the network.
-- Credentials exist only in an encrypted, HTTP-only cookie. The browser's scripts never see them.
+- The providers sync independently: one that fails or needs a new login does not stop the others.
+- Credentials exist only in encrypted, HTTP-only cookies. The browser's scripts never see them.
 - Disconnecting deletes the cached data from the device.
 
 ### Add a provider
 
-1. Map its data onto `src/lib/model.ts` in a class that implements `TaskSource`
-   (`src/lib/sources/types.ts`). `sources/linear` is the example.
-2. Add its login and a read-only route next to the ones for Linear.
-3. List it in `openSource` and in `/api/connections`.
+1. Add it to `ACCOUNT_PROVIDERS` and `PROVIDERS` in `src/lib/model.ts`. The compiler then points at
+   the places that need an entry.
+2. Server: a `ServerProvider` (`src/lib/server/provider.ts`) with its token rules and queries.
+3. Browser: a `TaskSource` (`src/lib/sources/types.ts`) that maps its data onto the model.
+   `src/lib/sources/common.ts` has the shared parts, such as reading a status from its name.
 
-Views, filters and metrics need no changes.
+Routes, cookies, sync, cache, views, filters and metrics need no changes.
 
 ## Deploy
 
@@ -85,7 +117,7 @@ builds are detected automatically.
 ## Checks
 
 ```bash
-pnpm check         # types
-pnpm test          # unit tests
-pnpm check:linear  # our queries against Linear's live schema
+pnpm check          # types
+pnpm test           # unit tests
+pnpm check:queries  # our queries against the providers' current schemas
 ```

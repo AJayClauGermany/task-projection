@@ -7,8 +7,8 @@
 
 	let { card }: { card: KanbanCard } = $props();
 
-	const { item, run, assignee, agent } = $derived(
-		card as unknown as { item: WorkItem; run?: AgentRun; assignee?: Person; agent?: Person }
+	const { item, run, assignees, agents } = $derived(
+		card as unknown as { item: WorkItem; run?: AgentRun; assignees: Person[]; agents: Person[] }
 	);
 </script>
 
@@ -18,8 +18,8 @@
 		{#if item.priority}<span>{PRIORITY_LABEL[item.priority]}</span>{/if}
 	</div>
 	<div class="title">{item.title}</div>
-	<PersonTag person={assignee} />
-	{#if agent}<PersonTag person={agent} />{/if}
+	<PersonTag people={assignees} />
+	{#if agents.length}<PersonTag people={agents} />{/if}
 	{#if run}<RunBadge status={run.status} />{/if}
 </div>
 

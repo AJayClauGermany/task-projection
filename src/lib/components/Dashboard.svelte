@@ -4,7 +4,6 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { Button, Tabs } from '@svar-ui/svelte-core';
-	import { Cache } from '../client/cache.ts';
 	import { SavedViews, Theme } from '../client/preferences.svelte.ts';
 	import { Workspace } from '../client/workspace.svelte.ts';
 	import {
@@ -17,7 +16,8 @@
 	} from '../filters.ts';
 	import { ago } from '../format.ts';
 	import { lastDays } from '../metrics.ts';
-	import { connectionId, type Connection, type Key } from '../model.ts';
+	import type { Connection, Key } from '../model.ts';
+	import { unify } from '../unify.ts';
 	import FilterBar from './FilterBar.svelte';
 	import ItemBoard from './ItemBoard.svelte';
 	import ItemDetail from './ItemDetail.svelte';
@@ -39,10 +39,13 @@
 	// The parent recreates this component when the accounts change.
 	// svelte-ignore state_referenced_locally
 	const workspace = new Workspace(connections);
-	// svelte-ignore state_referenced_locally
-	const views = new SavedViews(connections.map(connectionId));
 	const theme = new Theme();
+	const demo = $derived(connections.every((connection) => connection.provider === 'demo'));
+	// svelte-ignore state_referenced_locally
+	const views = new SavedViews(demo ? 'demo' : 'app');
 	onMount(() => workspace.start());
+
+	const title = $derived(connections.map((connection) => connection.workspaceName).join(' + '));
 
 	const readTab = (params: ReadableParams) =>
 		TABS.find((option) => option.id === params.get('view'))?.id ?? 'overview';
@@ -50,7 +53,6 @@
 	let tab = $state(readTab(page.url.searchParams));
 	let filters = $state.raw(readFilters(page.url.searchParams));
 	let selected = $state<Key | null>(null);
-	const demo = $derived(connections.every((connection) => connection.provider === 'demo'));
 
 	const query = $derived.by(() => {
 		const params = writeFilters(filters);
@@ -88,35 +90,33 @@
 		updateUrl(false);
 	}
 
-	const runs = $derived(groupRuns(workspace.tables.runs.values()));
+	const unified = $derived(unify(workspace.tables));
+	const tables = $derived(unified.tables);
+	const runs = $derived(groupRuns(tables.runs.values()));
 	const period = $derived(lastDays(filters.days, workspace.now));
 	// Filtering depends on the day, not the minute, so the clock does not refilter everything.
 	const from = $derived(period.from);
-	const items = $derived(applyFilters(workspace.tables.items.values(), runs, filters, from));
-	const selectedItem = $derived(selected ? workspace.tables.items.get(selected) : undefined);
+	/** A shared link may name a person by a key that was merged into another one here. */
+	const people = $derived(filters.people.map((key) => unified.aliases.get(key) ?? key));
+	const items = $derived(applyFilters(tables.items.values(), runs, { ...filters, people }, from));
+	const selectedItem = $derived(
+		selected ? tables.items.get(unified.aliases.get(selected) ?? selected) : undefined
+	);
 
 	$effect(() => {
-		// The start page no longer sees a cookie, so it offers a new login.
+		// The start page no longer sees a login, so it offers new ones.
 		if (workspace.signedOut) void goto(resolve('/'), { replace: true });
 	});
-
-	let logout = $state<HTMLFormElement>();
-
-	async function disconnect() {
-		localStorage.removeItem('tp:connections');
-		await Promise.all(connections.map((connection) => Cache.destroy(connectionId(connection))));
-		logout?.submit();
-	}
 </script>
 
-<svelte:head><title>{connections[0].workspaceName} · Task Projection</title></svelte:head>
+<svelte:head><title>{title} · Task Projection</title></svelte:head>
 
 <svelte:window onkeydown={(event) => event.key === 'Escape' && (selected = null)} />
 
 <SvarTheme dark={theme.dark}>
 	<div class="dashboard">
 		<header>
-			<h1>{connections.map((connection) => connection.workspaceName).join(' + ')}</h1>
+			<h1>{title}</h1>
 			<p class="sync" aria-live="polite">
 				{#if workspace.syncing}
 					Syncing…
@@ -129,27 +129,27 @@
 					Reload all
 				</Button>
 				<Button onclick={() => theme.toggle()}>{theme.dark ? 'Light' : 'Dark'} mode</Button>
-				{#if demo}
-					<a href={resolve('/')}>Connect Linear</a>
-				{:else}
-					<Button onclick={disconnect}>Disconnect</Button>
-					<form bind:this={logout} method="POST" action={resolve('/auth/logout')}></form>
-				{/if}
+				<a href="{resolve('/')}?accounts">{demo ? 'Connect your tools' : 'Accounts'}</a>
 			</div>
 		</header>
 
-		{#if workspace.error}
-			<p class="banner" role="alert">{workspace.error}</p>
-		{/if}
-		{#each workspace.warnings as warning (warning)}
-			<p class="banner">{warning}</p>
+		{#each workspace.problems as { message, signedOut } (message)}
+			<p class="banner" role="alert">
+				{message}
+				{#if signedOut}<a href="{resolve('/')}?accounts">Log in again</a>{/if}
+			</p>
 		{/each}
 
 		<nav>
 			<Tabs options={TABS} value={tab} onchange={({ value }) => openTab(String(value))} />
-			<SavedViewBar {views} {query} {connections} tables={workspace.tables} onopen={openView} />
+			<SavedViewBar {views} {query} {connections} {tables} onopen={openView} />
 		</nav>
-		<FilterBar {filters} tables={workspace.tables} onchange={changeFilters} />
+		<FilterBar
+			filters={{ ...filters, people }}
+			{tables}
+			providers={connections.map((connection) => connection.provider)}
+			onchange={changeFilters}
+		/>
 
 		<main>
 			{#if !workspace.ready}
@@ -160,23 +160,23 @@
 					{runs}
 					{period}
 					days={filters.days}
-					people={workspace.tables.people}
+					people={tables.people}
 					onopen={(key) => (selected = key)}
 				/>
 			{:else if !items.length}
 				<p class="empty">
-					{workspace.tables.items.size
+					{tables.items.size
 						? 'No items match these filters.'
 						: 'This workspace has no items yet.'}
 				</p>
 			{:else if tab === 'list'}
-				<ItemList {items} {runs} tables={workspace.tables} onopen={(key) => (selected = key)} />
+				<ItemList {items} {runs} {tables} onopen={(key) => (selected = key)} />
 			{:else if tab === 'board'}
 				<ItemBoard
 					{items}
 					{runs}
 					statuses={filters.statuses}
-					people={workspace.tables.people}
+					people={tables.people}
 					onopen={(key) => (selected = key)}
 				/>
 			{:else}
@@ -185,7 +185,7 @@
 					{runs}
 					{period}
 					days={filters.days}
-					people={workspace.tables.people}
+					people={tables.people}
 					onopen={(person) => {
 						filters = { ...filters, people: [person] };
 						openTab('list');
@@ -198,7 +198,8 @@
 			<ItemDetail
 				item={selectedItem}
 				runs={runs.get(selectedItem.key) ?? []}
-				tables={workspace.tables}
+				copies={unified.copies.get(selectedItem.key) ?? []}
+				{tables}
 				now={workspace.now}
 				onclose={() => (selected = null)}
 			/>

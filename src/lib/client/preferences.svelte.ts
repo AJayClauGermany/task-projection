@@ -43,8 +43,9 @@ export class SavedViews {
 	#key: string;
 	list = $state.raw<SavedView[]>([]);
 
-	constructor(connectionIds: string[]) {
-		this.#key = `tp:views:${connectionIds.join('+')}`;
+	/** The scope is not the set of accounts, or connecting another one would hide all views. */
+	constructor(scope: 'app' | 'demo') {
+		this.#key = `tp:views:${scope}`;
 		try {
 			this.list = JSON.parse(read(this.#key) ?? '[]');
 		} catch {

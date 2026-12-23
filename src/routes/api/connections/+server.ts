@@ -1,11 +1,12 @@
-import type { Connection } from '#lib/model.ts';
-import { readSession } from '#lib/server/linear/connection.ts';
+import { providers } from '#lib/server/providers.ts';
+import { readSession } from '#lib/server/session.ts';
 import type { RequestHandler } from './$types';
 
-/** The accounts this browser is logged in to. Each further provider adds its own entry here. */
+/** The accounts this browser is logged in to. */
 export const GET: RequestHandler = async ({ cookies }) => {
-	const connections: Connection[] = [];
-	const linear = await readSession(cookies);
-	if (linear) connections.push(linear.account);
+	const sessions = await Promise.all(
+		Object.values(providers).map((provider) => readSession(cookies, provider))
+	);
+	const connections = sessions.flatMap((session) => (session ? [session.account] : []));
 	return Response.json(connections, { headers: { 'cache-control': 'no-store' } });
 };

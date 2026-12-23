@@ -1,15 +1,15 @@
+/** Not in OPERATIONS, because only the server asks this. */
+export const ACCOUNT = 'query Account { viewer { id displayName } organization { id name } }';
+
 /**
- * The only GraphQL documents the server will send to Linear. The browser picks one by name, so a
- * script running in the page can never use the stored credentials to write.
- *
  * Linear caps a query at 10,000 complexity points, and every connection multiplies its children by
- * `first`. ISSUES at 100 per page comes to about 4,400.
+ * `first`, which limits the page sizes here.
  */
 export const OPERATIONS: Readonly<Record<string, string>> = {
 	users: `query Users($after: String) {
 		users(first: 250, after: $after, includeDisabled: true) {
 			pageInfo { hasNextPage endCursor }
-			nodes { id displayName avatarUrl app active }
+			nodes { id displayName avatarUrl app active gitHubUserId }
 		}
 	}`,
 
@@ -47,6 +47,10 @@ export const OPERATIONS: Readonly<Record<string, string>> = {
 				delegate { id }
 				labels(first: 8) { nodes { name color } }
 				stateHistory(first: 20) { nodes { stateId startedAt endedAt } }
+				syncedWith {
+					id service
+					metadata { ... on ExternalEntityInfoGithubMetadata { owner repo number } }
+				}
 			}
 		}
 	}`,

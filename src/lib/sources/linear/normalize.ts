@@ -1,4 +1,5 @@
-import type { AgentRun, RunStatus, Status, StatusSpan, WorkItem } from '../../model.ts';
+import type { AgentRun, Person, RunStatus, Status, StatusSpan, WorkItem } from '../../model.ts';
+import { endOfDay, gitHubNumberKey, isReviewName } from '../common.ts';
 
 export interface LinearState {
 	id: string;
@@ -30,6 +31,23 @@ export interface LinearIssue {
 	delegate: Ref;
 	labels: { nodes: { name: string; color: string }[] };
 	stateHistory: { nodes: { stateId: string; startedAt: string; endedAt: string | null }[] };
+	syncedWith:
+		| {
+				/** For GitHub, the issue's node ID. */
+				id: string;
+				service: string;
+				metadata: { owner?: string | null; repo?: string | null; number?: number | null } | null;
+		  }[]
+		| null;
+}
+
+export interface LinearUser {
+	id: string;
+	displayName: string;
+	avatarUrl: string | null;
+	app: boolean;
+	active: boolean;
+	gitHubUserId: string | null;
 }
 
 export interface LinearAgentSession {
@@ -48,13 +66,8 @@ export interface LinearAgentSession {
 export const linearKey = (id: string) => `linear:${id}`;
 
 const refKey = (ref: Ref) => (ref ? linearKey(ref.id) : null);
+const refKeys = (ref: Ref) => (ref ? [linearKey(ref.id)] : []);
 const time = (iso: string | null) => (iso ? Date.parse(iso) : null);
-
-/**
- * Linear has no "in review" category: review states are "started" states that teams name
- * themselves, so the name is the only signal.
- */
-const REVIEW_NAME = /\breview|\bqa\b|\bverif/i;
 
 export function toStatus(state: Pick<LinearState, 'name' | 'type'>): Status {
 	switch (state.type) {
@@ -63,7 +76,8 @@ export function toStatus(state: Pick<LinearState, 'name' | 'type'>): Status {
 		case 'unstarted':
 			return 'todo';
 		case 'started':
-			return REVIEW_NAME.test(state.name) ? 'in_review' : 'in_progress';
+			// Linear has no "in review" category: these are "started" states that teams name themselves.
+			return isReviewName(state.name) ? 'in_review' : 'in_progress';
 		case 'completed':
 			return 'done';
 		case 'canceled':
@@ -72,13 +86,6 @@ export function toStatus(state: Pick<LinearState, 'name' | 'type'>): Status {
 		default:
 			return 'backlog';
 	}
-}
-
-/** Linear due dates have no time or zone. An item is late once that day is over for the viewer. */
-function endOfDay(date: string | null): number | null {
-	if (!date) return null;
-	const [year, month, day] = date.split('-').map(Number);
-	return new Date(year, month - 1, day + 1).getTime() - 1;
 }
 
 /** Null when the issue was deleted, or archived without being finished. */
@@ -113,19 +120,40 @@ export function toWorkItem(
 		statusName: issue.state.name,
 		priority: issue.priority,
 		estimate: issue.estimate,
-		assignee: refKey(issue.assignee),
-		delegate: refKey(issue.delegate),
+		assignees: refKeys(issue.assignee),
+		delegates: refKeys(issue.delegate),
 		team: refKey(issue.team),
-		project: refKey(issue.project),
+		projects: refKeys(issue.project),
 		labels: issue.labels.nodes,
 		createdAt: Date.parse(issue.createdAt),
 		updatedAt: Date.parse(issue.updatedAt),
 		startedAt: time(issue.startedAt),
 		closedAt,
 		dueAt: endOfDay(issue.dueDate),
-		history
+		history,
+		links: gitHubLinks(issue)
 	};
 }
+
+/** By number as well as by ID, because GitHub has two formats of node ID for the same issue. */
+function gitHubLinks(issue: LinearIssue): string[] {
+	return (issue.syncedWith ?? [])
+		.filter((entity) => entity.service === 'github')
+		.flatMap(({ id, metadata }) =>
+			metadata?.owner && metadata.repo && metadata.number
+				? [`github:${id}`, gitHubNumberKey(`${metadata.owner}/${metadata.repo}`, metadata.number)]
+				: [`github:${id}`]
+		);
+}
+
+export const toPerson = (user: LinearUser): Person => ({
+	key: linearKey(user.id),
+	name: user.displayName,
+	avatarUrl: user.avatarUrl,
+	kind: user.app ? 'agent' : 'human',
+	active: user.active,
+	links: user.gitHubUserId ? [`github:${user.gitHubUserId}`] : []
+});
 
 const RUN_STATUS: Record<string, RunStatus> = {
 	pending: 'queued',

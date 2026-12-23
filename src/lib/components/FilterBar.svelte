@@ -8,20 +8,22 @@
 		type Involvement,
 		type Range
 	} from '../filters.ts';
-	import { STATUSES, type Entities, type Key, type Status } from '../model.ts';
+	import {
+		PROVIDERS,
+		STATUSES,
+		type Key,
+		type Provider,
+		type Status,
+		type Tables
+	} from '../model.ts';
 
 	interface Props {
 		filters: Filters;
-		tables: {
-			items: ReadonlyMap<Key, Entities['items']>;
-			people: ReadonlyMap<Key, Entities['people']>;
-			teams: ReadonlyMap<Key, Entities['teams']>;
-			projects: ReadonlyMap<Key, Entities['projects']>;
-			runs: ReadonlyMap<Key, Entities['runs']>;
-		};
+		tables: Tables;
+		providers: Provider[];
 		onchange: (change: Partial<Filters>) => void;
 	}
-	let { filters, tables, onchange }: Props = $props();
+	let { filters, tables, providers, onchange }: Props = $props();
 
 	const INVOLVEMENT = [
 		{ id: 'all', label: 'All work' },
@@ -37,12 +39,18 @@
 	const options = (table: ReadonlyMap<Key, { key: Key; name: string }>) =>
 		[...table.values()].map(({ key, name }) => ({ id: key, label: name })).sort(byLabel);
 
+	const sources = $derived(providers.map((id) => ({ id, label: PROVIDERS[id].label })));
+	const teamWords = $derived([
+		...new Set(providers.map((id) => PROVIDERS[id].team.toLowerCase()))
+	]);
 	const teams = $derived(options(tables.teams));
 	const projects = $derived(options(tables.projects));
 	/** Only people with work: a workspace directory also lists leavers and integrations. */
 	const people = $derived.by(() => {
-		const involved = new Set<Key | null>(filters.people);
-		for (const item of tables.items.values()) involved.add(item.assignee).add(item.delegate);
+		const involved = new Set<Key>(filters.people);
+		for (const item of tables.items.values()) {
+			for (const key of [...item.assignees, ...item.delegates]) involved.add(key);
+		}
 		for (const run of tables.runs.values()) involved.add(run.agent);
 		return options(new Map([...tables.people].filter(([key]) => involved.has(key))));
 	});
@@ -67,6 +75,18 @@
 			onchange={({ value }) => onchange({ text: String(value ?? '') })}
 		/>
 	</div>
+	{#if sources.length > 1}
+		<div class="combo">
+			<MultiCombo
+				options={sources}
+				value={filters.sources}
+				placeholder={filters.sources.length ? '' : 'Any source'}
+				title="Sources"
+				checkboxes
+				onchange={({ value }) => onchange({ sources: strings(value) as Provider[] })}
+			/>
+		</div>
+	{/if}
 	<div class="combo">
 		<MultiCombo
 			options={people}
@@ -81,8 +101,8 @@
 		<MultiCombo
 			options={teams}
 			value={filters.teams}
-			placeholder={filters.teams.length ? '' : 'Any team'}
-			title="Teams"
+			placeholder={filters.teams.length ? '' : `Any ${teamWords[0]}`}
+			title={`Filter by ${teamWords.join(' or ')}`}
 			checkboxes
 			onchange={({ value }) => onchange({ teams: strings(value) })}
 		/>

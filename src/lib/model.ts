@@ -1,9 +1,19 @@
 /**
- * The unified model. Every provider is mapped onto these shapes in the browser, and nothing past
- * `sources/` knows which provider an item came from.
+ * The unified model. Every provider is mapped onto these shapes in the browser. Past `sources/`, a
+ * provider only shows through the wording in PROVIDERS.
  */
 
-export type Provider = 'linear' | 'demo';
+/** Providers people log in to, in the order they are offered. */
+export const ACCOUNT_PROVIDERS = ['linear', 'github'] as const;
+export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
+export type Provider = AccountProvider | 'demo';
+
+/** What each provider calls itself, and what plays the part of a team there. */
+export const PROVIDERS: Readonly<Record<Provider, { label: string; team: string }>> = {
+	linear: { label: 'Linear', team: 'Team' },
+	github: { label: 'GitHub', team: 'Repository' },
+	demo: { label: 'Demo', team: 'Team' }
+};
 
 export interface Connection {
 	provider: Provider;
@@ -60,11 +70,12 @@ export interface WorkItem {
 	statusName: string;
 	priority: number;
 	estimate: number | null;
-	assignee: Key | null;
-	/** The agent the item is delegated to, while the assignee stays responsible. */
-	delegate: Key | null;
+	/** The people responsible. */
+	assignees: Key[];
+	/** Agents the item is delegated to, while the assignees stay responsible. */
+	delegates: Key[];
 	team: Key | null;
-	project: Key | null;
+	projects: Key[];
 	labels: { name: string; color: string }[];
 	createdAt: number;
 	updatedAt: number;
@@ -73,7 +84,10 @@ export interface WorkItem {
 	closedAt: number | null;
 	/** End of the due day in the viewer's time zone. */
 	dueAt: number | null;
+	/** Empty when the provider does not tell. */
 	history: StatusSpan[];
+	/** Further keys this item goes by, at its own provider and at those it is synced with. */
+	links: string[];
 }
 
 export const RUN_STATUSES = {
@@ -107,6 +121,8 @@ export interface Person {
 	avatarUrl: string | null;
 	kind: 'human' | 'agent';
 	active: boolean;
+	/** The same person at other providers. */
+	links: Key[];
 }
 
 export interface Team {
@@ -128,5 +144,7 @@ export interface Entities {
 }
 
 export type Collection = keyof Entities;
+
+export type Tables = { readonly [C in Collection]: ReadonlyMap<Key, Entities[C]> };
 
 export const COLLECTIONS: Collection[] = ['items', 'runs', 'people', 'teams', 'projects'];

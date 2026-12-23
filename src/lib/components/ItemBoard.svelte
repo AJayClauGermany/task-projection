@@ -23,8 +23,8 @@
 				label: `${item.identifier} ${item.title}`,
 				item,
 				run: runs.get(item.key)?.[0],
-				assignee: item.assignee ? people.get(item.assignee) : undefined,
-				agent: item.delegate ? people.get(item.delegate) : undefined
+				assignees: item.assignees.flatMap((key) => people.get(key) ?? []),
+				agents: item.delegates.flatMap((key) => people.get(key) ?? [])
 			}))
 	);
 	const columns = $derived.by(() => {

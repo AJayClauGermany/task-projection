@@ -4,10 +4,11 @@
 	import { isOverdue, runTime, timeInProgress } from '../metrics.ts';
 	import {
 		PRIORITY_LABEL,
+		PROVIDERS,
 		STATUS_LABEL,
 		type AgentRun,
-		type Entities,
 		type Key,
+		type Tables,
 		type WorkItem
 	} from '../model.ts';
 	import PersonTag from './PersonTag.svelte';
@@ -17,19 +18,18 @@
 	interface Props {
 		item: WorkItem;
 		runs: AgentRun[];
-		tables: {
-			people: ReadonlyMap<Key, Entities['people']>;
-			teams: ReadonlyMap<Key, Entities['teams']>;
-			projects: ReadonlyMap<Key, Entities['projects']>;
-		};
+		/** The same item at other providers. */
+		copies: WorkItem[];
+		tables: Tables;
 		now: number;
 		onclose: () => void;
 	}
-	let { item, runs, tables, now, onclose }: Props = $props();
+	let { item, runs, copies, tables, now, onclose }: Props = $props();
 
 	const always = $derived({ from: 0, to: now });
 	const team = $derived(item.team ? tables.teams.get(item.team)?.name : null);
-	const project = $derived(item.project ? tables.projects.get(item.project)?.name : null);
+	const projects = $derived(item.projects.flatMap((key) => tables.projects.get(key)?.name ?? []));
+	const people = (keys: Key[]) => keys.flatMap((key) => tables.people.get(key) ?? []);
 	const totalRunTime = $derived(runs.reduce((sum, run) => sum + runTime(run, always), 0));
 	const history = $derived(
 		[...item.history]
@@ -42,9 +42,9 @@
 	<div class="detail" role="region" aria-label={item.identifier}>
 		<div class="top">
 			<span>{item.identifier}</span>
-			{#if item.url}
-				<a href={item.url} target="_blank" rel="noreferrer">Open in Linear</a>
-			{/if}
+			{#each [item, ...copies].filter((entry) => entry.url) as { key, url, provider } (key)}
+				<a href={url} target="_blank" rel="noreferrer">Open in {PROVIDERS[provider].label}</a>
+			{/each}
 			<Button onclick={onclose}>Close</Button>
 		</div>
 		<h2>{item.title}</h2>
@@ -52,16 +52,29 @@
 		<dl>
 			<dt>Status</dt>
 			<dd><StatusDot status={item.status} name={item.statusName} /></dd>
-			<dt>Assignee</dt>
-			<dd><PersonTag person={item.assignee ? tables.people.get(item.assignee) : undefined} /></dd>
-			{#if item.delegate}
+			<dt>{item.assignees.length > 1 ? 'Assignees' : 'Assignee'}</dt>
+			<dd class="people">
+				{#each people(item.assignees) as person (person.key)}
+					<PersonTag people={[person]} />
+				{:else}
+					<PersonTag people={[]} />
+				{/each}
+			</dd>
+			{#if item.delegates.length}
 				<dt>Delegated to</dt>
-				<dd><PersonTag person={tables.people.get(item.delegate)} /></dd>
+				<dd class="people">
+					{#each people(item.delegates) as person (person.key)}
+						<PersonTag people={[person]} />
+					{/each}
+				</dd>
 			{/if}
 			<dt>Priority</dt>
 			<dd>{PRIORITY_LABEL[item.priority]}</dd>
-			{#if team}<dt>Team</dt><dd>{team}</dd>{/if}
-			{#if project}<dt>Project</dt><dd>{project}</dd>{/if}
+			{#if team}<dt>{PROVIDERS[item.provider].team}</dt><dd>{team}</dd>{/if}
+			{#if projects.length}
+				<dt>{projects.length > 1 ? 'Projects' : 'Project'}</dt>
+				<dd>{projects.join(', ')}</dd>
+			{/if}
 			{#if item.estimate !== null}<dt>Estimate</dt><dd>{item.estimate}</dd>{/if}
 			{#if item.labels.length}
 				<dt>Labels</dt>
@@ -71,9 +84,11 @@
 				<dt>Due</dt>
 				<dd>{day(item.dueAt)}{isOverdue(item, now) ? ' (overdue)' : ''}</dd>
 			{/if}
-			<dt>Time in progress</dt>
-			<dd>{duration(timeInProgress(item, always))}</dd>
-			{#if runs.length}
+			{#if history.length}
+				<dt>Time in progress</dt>
+				<dd>{duration(timeInProgress(item, always))}</dd>
+			{/if}
+			{#if totalRunTime}
 				<dt>Agent session time</dt>
 				<dd>{duration(totalRunTime)}</dd>
 			{/if}
@@ -86,12 +101,14 @@
 					<div class="run">
 						<RunBadge status={run.status} />
 						<span>{tables.people.get(run.agent)?.name ?? 'Unknown agent'}</span>
-						<span class="muted">{duration(runTime(run, always))}</span>
+						{#if run.startedAt !== null}
+							<span class="muted">{duration(runTime(run, always))}</span>
+						{/if}
 					</div>
 					{#if run.summary}<p>{run.summary}</p>{/if}
 					<p class="muted">
 						{dateTime(run.startedAt ?? run.createdAt)}
-						{#if run.url}· <a href={run.url} target="_blank" rel="noreferrer">Open session</a>{/if}
+						{#if run.url}· <a href={run.url} target="_blank" rel="noreferrer">Open</a>{/if}
 					</p>
 				</article>
 			{/each}
@@ -155,6 +172,11 @@
 	article {
 		padding: 10px 0;
 		border-top: 1px solid var(--line);
+	}
+	.people {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
 	}
 	.run {
 		display: flex;

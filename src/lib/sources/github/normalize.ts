@@ -1,0 +1,369 @@
+import type {
+	AgentRun,
+	Person,
+	Project,
+	RunStatus,
+	Status,
+	StatusSpan,
+	WorkItem
+} from '../../model.ts';
+import {
+	endOfDay,
+	gitHubNumberKey,
+	isReviewName,
+	priorityFromName,
+	statusFromName
+} from '../common.ts';
+
+interface Nodes<T> {
+	/** GitHub puts null where the login may not read something. */
+	nodes: (T | null)[] | null;
+}
+
+export interface GitHubActor {
+	__typename: string;
+	databaseId?: number | null;
+	login?: string;
+	name?: string | null;
+	avatarUrl?: string;
+}
+
+export interface GitHubPullRequest {
+	id: string;
+	number: number;
+	title: string;
+	url: string;
+	state: 'OPEN' | 'CLOSED' | 'MERGED';
+	isDraft: boolean;
+	headRefName: string;
+	createdAt: string;
+	updatedAt: string;
+	closedAt: string | null;
+	/** Null when the account was deleted. */
+	author: GitHubActor | null;
+}
+
+export type GitHubEvent =
+	| {
+			__typename: 'ProjectV2ItemStatusChangedEvent';
+			createdAt: string;
+			previousStatus: string;
+			status: string;
+			project: { id: string } | null;
+	  }
+	| { __typename: 'AssignedEvent' | 'ReopenedEvent'; createdAt: string }
+	| { __typename: 'ClosedEvent'; createdAt: string; stateReason: string | null };
+
+export interface GitHubIssue {
+	id: string;
+	number: number;
+	title: string;
+	url: string;
+	state: 'OPEN' | 'CLOSED';
+	stateReason: string | null;
+	createdAt: string;
+	updatedAt: string;
+	closedAt: string | null;
+	status: { name: string; category: { key: string } } | null;
+	milestone: { id: string; title: string; dueOn: string | null } | null;
+	labels: Nodes<{ name: string; color: string }> | null;
+	assignedActors: Nodes<GitHubActor> | null;
+	issueFieldValues: Nodes<{
+		name?: string;
+		value?: string;
+		field?: { name?: string } | null;
+	}> | null;
+	projectItems: Nodes<{
+		project: { id: string; title: string; closed: boolean } | null;
+		status: { name?: string | null } | null;
+		priority: { name?: string | null } | null;
+		estimate: { number?: number | null } | null;
+	}> | null;
+	closedByPullRequestsReferences: Nodes<GitHubPullRequest> | null;
+	timelineItems: (Nodes<GitHubEvent> & { pageInfo: { hasPreviousPage: boolean } }) | null;
+}
+
+export interface GitHubRepository {
+	id: string;
+	name: string;
+	nameWithOwner: string;
+}
+
+export interface Normalized {
+	item: WorkItem;
+	runs: AgentRun[];
+	people: Person[];
+	projects: Project[];
+}
+
+export const gitHubKey = (id: string | number) => `github:${id}`;
+
+const list = <T>(connection: Nodes<T> | null): T[] =>
+	(connection?.nodes ?? []).filter((node): node is T & {} => node !== null);
+
+const BOT_NAMES: Record<string, string> = { 'copilot-swe-agent': 'Copilot' };
+/** Bots that follow fixed rules. They open pull requests too, but nobody delegates work to them. */
+const AUTOMATIONS = /^(dependabot|renovate|github-actions)\b/;
+/**
+ * Coding agents that people run on their own machine push under that person's account. Their usual
+ * branch prefix is then the only trace of them.
+ */
+const AGENT_BRANCHES: Record<string, string> = {
+	claude: 'Claude Code',
+	codex: 'Codex',
+	cursor: 'Cursor',
+	devin: 'Devin'
+};
+
+/** User IDs are plain numbers, which cannot be confused with the node IDs of issues. */
+function toPerson(actor: GitHubActor): Person | null {
+	if (!actor.databaseId || !actor.login) return null;
+	return {
+		key: gitHubKey(actor.databaseId),
+		name: actor.name || BOT_NAMES[actor.login] || actor.login,
+		avatarUrl: actor.avatarUrl ?? null,
+		kind: actor.__typename === 'Bot' ? 'agent' : 'human',
+		active: true,
+		links: []
+	};
+}
+
+function agentBehind(pull: GitHubPullRequest): Person | null {
+	if (pull.author?.__typename === 'Bot') {
+		return AUTOMATIONS.test(pull.author.login ?? '') ? null : toPerson(pull.author);
+	}
+	const prefix = pull.headRefName.split('/')[0].toLowerCase();
+	if (!pull.headRefName.includes('/') || !Object.hasOwn(AGENT_BRANCHES, prefix)) return null;
+	return {
+		key: gitHubKey(`agent-${prefix}`),
+		name: AGENT_BRANCHES[prefix],
+		avatarUrl: null,
+		kind: 'agent',
+		active: true,
+		links: []
+	};
+}
+
+/** A draft that got no push or comment for this long is not being worked on. */
+const DRAFT_STALE_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * GitHub does not record agent sessions in issues, so an agent's pull request stands in for one. It
+ * shows what came of the work, but not how long it took: hence no start and end.
+ */
+function toAgentRun(pull: GitHubPullRequest, issue: string, agent: Person, now: number): AgentRun {
+	const updatedAt = Date.parse(pull.updatedAt);
+	const [status, outcome]: [RunStatus, string] =
+		pull.state === 'MERGED'
+			? ['done', 'merged']
+			: pull.state === 'CLOSED'
+				? ['failed', 'closed without merging']
+				: !pull.isDraft
+					? ['done', 'open for review']
+					: [now - updatedAt > DRAFT_STALE_MS ? 'stale' : 'running', 'draft'];
+	return {
+		key: gitHubKey(`${pull.id}:${issue}`),
+		item: gitHubKey(issue),
+		agent: agent.key,
+		status,
+		summary: `Pull request #${pull.number}, ${outcome}: ${pull.title}`,
+		url: pull.url,
+		createdAt: Date.parse(pull.createdAt),
+		updatedAt,
+		startedAt: null,
+		endedAt: null
+	};
+}
+
+const closedStatus = (reason: string | null): Status =>
+	reason === 'NOT_PLANNED' || reason === 'DUPLICATE' ? 'canceled' : 'done';
+
+function fromCategory({ name, category }: { name: string; category: { key: string } }): Status {
+	switch (category.key) {
+		case 'planned':
+			return 'todo';
+		case 'started':
+			return isReviewName(name) ? 'in_review' : 'in_progress';
+		case 'backlog':
+			return 'backlog';
+		default:
+			// GitHub announced that more categories will follow.
+			return statusFromName(name) ?? 'backlog';
+	}
+}
+
+/** What an open issue's pull requests say about it. */
+function fromPullRequests(pulls: GitHubPullRequest[]): Status | null {
+	const open = pulls.filter((pull) => pull.state === 'OPEN');
+	if (!open.length) return null;
+	return open.some((pull) => !pull.isDraft) ? 'in_review' : 'in_progress';
+}
+
+type Board = { project: { id: string }; status: { name?: string | null } | null };
+
+/**
+ * An issue itself is only open or closed. Where it stands comes from the most deliberate source
+ * there is: its own status, then its status on a project board, then its pull requests and assignees.
+ */
+function currentStatus(
+	issue: GitHubIssue,
+	board: Board | undefined,
+	pulls: GitHubPullRequest[]
+): { status: Status; name: string } {
+	const closed = issue.state === 'CLOSED';
+	if (issue.status) {
+		const status = closed ? closedStatus(issue.stateReason) : fromCategory(issue.status);
+		return { status, name: issue.status.name };
+	}
+	if (closed) {
+		const status = closedStatus(issue.stateReason);
+		return { status, name: status === 'done' ? 'Closed' : 'Closed as not planned' };
+	}
+	const column = board?.status?.name;
+	const fromBoard = column ? statusFromName(column) : null;
+	if (column && fromBoard) return { status: fromBoard, name: column };
+
+	const work = fromPullRequests(pulls);
+	const workName = work === 'in_review' ? 'Open pull request' : 'Draft pull request';
+	if (work) return { status: work, name: column ?? workName };
+	const assigned = list(issue.assignedActors).length > 0;
+	return { status: assigned ? 'todo' : 'backlog', name: column ?? 'Open' };
+}
+
+/** Replays what happened to the issue. Empty when that does not lead to where it stands today. */
+function toHistory(
+	issue: GitHubIssue,
+	board: Board | undefined,
+	pulls: GitHubPullRequest[],
+	current: Status
+): StatusSpan[] {
+	const events = list(issue.timelineItems);
+	const moves = events.flatMap((event) =>
+		event.__typename === 'ProjectV2ItemStatusChangedEvent' && event.project?.id === board?.project.id
+			? [event]
+			: []
+	);
+
+	const changes: { at: string; open?: Status; closed?: Status }[] = [];
+	for (const event of events) {
+		if (event.__typename === 'ClosedEvent') {
+			changes.push({ at: event.createdAt, closed: closedStatus(event.stateReason) });
+		} else if (event.__typename === 'ReopenedEvent') {
+			changes.push({ at: event.createdAt });
+		} else if (event.__typename === 'AssignedEvent' && !moves.length) {
+			changes.push({ at: event.createdAt, open: 'todo' });
+		}
+	}
+	for (const move of moves) {
+		changes.push({ at: move.createdAt, open: statusFromName(move.status) ?? undefined });
+	}
+	if (!moves.length) {
+		for (const pull of pulls) {
+			changes.push({ at: pull.createdAt, open: pull.isDraft ? 'in_progress' : 'in_review' });
+		}
+	}
+	changes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+	const truncated = issue.timelineItems?.pageInfo.hasPreviousPage ?? false;
+	const spans: StatusSpan[] = [];
+	const enter = (status: Status, at: string) => {
+		const from = Date.parse(at);
+		const last = spans.at(-1);
+		if (last?.status === status) return;
+		if (last) last.to = from;
+		spans.push({ status, from, to: null });
+	};
+
+	let open = (moves.length && statusFromName(moves[0].previousStatus)) || 'backlog';
+	let isClosed = false;
+	if (!truncated) enter(open, issue.createdAt);
+	for (const change of changes) {
+		if (change.closed) isClosed = true;
+		else if (!change.open) isClosed = false;
+		// Assigning someone does not take an issue back out of review.
+		else if (change.open !== 'todo' || moves.length || open === 'backlog') open = change.open;
+		// Boards often move an issue right after it was closed, which changes nothing here.
+		if (change.closed) enter(change.closed, change.at);
+		else if (!isClosed) enter(open, change.at);
+	}
+	return spans.at(-1)?.status === current ? spans : [];
+}
+
+export function normalizeIssue(
+	issue: GitHubIssue,
+	repository: GitHubRepository,
+	now: number
+): Normalized {
+	const pulls = list(issue.closedByPullRequestsReferences);
+	const boards = list(issue.projectItems).flatMap(({ project, ...values }) =>
+		project && !project.closed ? [{ project, ...values }] : []
+	);
+	const board = boards.find((candidate) => candidate.status?.name) ?? boards[0];
+	const { status, name } = currentStatus(issue, board, pulls);
+	const history = toHistory(issue, board, pulls, status);
+
+	const assigned = list(issue.assignedActors).flatMap((actor) => toPerson(actor) ?? []);
+	const people = new Map(assigned.map((person) => [person.key, person]));
+	const runs: AgentRun[] = [];
+	for (const pull of pulls) {
+		const agent = agentBehind(pull);
+		if (!agent) continue;
+		people.set(agent.key, agent);
+		runs.push(toAgentRun(pull, issue.id, agent, now));
+	}
+
+	const fields = list(issue.issueFieldValues);
+	const field = (wanted: RegExp) => fields.find((value) => wanted.test(value.field?.name ?? ''));
+	const labels = list(issue.labels);
+	const priorityName =
+		field(/^priority$/i)?.name ??
+		boards.find((candidate) => candidate.priority?.name)?.priority?.name ??
+		labels.find((label) => /^(p[0-4]$|prio(rity)?\b)/i.test(label.name))?.name;
+
+	const projects = boards.map(({ project }) => ({ key: gitHubKey(project.id), name: project.title }));
+	if (issue.milestone) {
+		// Repositories tend to use the same milestone names, such as "v1.0".
+		projects.push({
+			key: gitHubKey(issue.milestone.id),
+			name: `${issue.milestone.title} (${repository.name})`
+		});
+	}
+
+	// A board can call an issue done while it is still open. It was finished when that happened.
+	const isFinished = status === 'done' || status === 'canceled';
+	const closedAt = issue.closedAt
+		? Date.parse(issue.closedAt)
+		: isFinished
+			? (history.at(-1)?.from ?? Date.parse(issue.updatedAt))
+			: null;
+
+	return {
+		item: {
+			key: gitHubKey(issue.id),
+			provider: 'github',
+			identifier: `${repository.name}#${issue.number}`,
+			title: issue.title,
+			url: issue.url,
+			status,
+			statusName: name,
+			priority: priorityName ? priorityFromName(priorityName) : 0,
+			estimate:
+				boards.find((candidate) => candidate.estimate?.number != null)?.estimate?.number ?? null,
+			assignees: assigned.filter(({ kind }) => kind === 'human').map(({ key }) => key),
+			delegates: assigned.filter(({ kind }) => kind === 'agent').map(({ key }) => key),
+			team: gitHubKey(repository.id),
+			projects: projects.map(({ key }) => key),
+			labels: labels.map((label) => ({ name: label.name, color: `#${label.color}` })),
+			createdAt: Date.parse(issue.createdAt),
+			updatedAt: Date.parse(issue.updatedAt),
+			startedAt: history.find((span) => span.status === 'in_progress')?.from ?? null,
+			closedAt,
+			dueAt: endOfDay(field(/^(target|due) date$/i)?.value ?? issue.milestone?.dueOn),
+			history,
+			links: [gitHubNumberKey(repository.nameWithOwner, issue.number)]
+		},
+		runs,
+		people: [...people.values()],
+		projects
+	};
+}

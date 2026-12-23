@@ -29,6 +29,7 @@ const issue = (fields: Partial<LinearIssue> = {}): LinearIssue => ({
 	delegate: { id: 'bot' },
 	labels: { nodes: [{ name: 'Bug', color: '#f00' }] },
 	stateHistory: { nodes: [] },
+	syncedWith: null,
 	...fields
 });
 
@@ -55,12 +56,23 @@ describe('normalize', () => {
 			new Map([['s1', STARTED]])
 		);
 		expect(item?.history.map((span) => span.status)).toEqual(['in_progress', 'in_review']);
-		expect(item).toMatchObject({ key: 'linear:i1', assignee: 'linear:u1', delegate: 'linear:bot' });
+		expect(item).toMatchObject({ key: 'linear:i1', assignees: ['linear:u1'], delegates: ['linear:bot'] });
 	});
 
 	test('an item is due until the end of the local day', () => {
 		const item = toWorkItem(issue({ dueDate: '2026-03-05' }), new Map());
 		expect(item?.dueAt).toBe(new Date(2026, 2, 6).getTime() - 1);
+	});
+
+	test('knows its GitHub copy by node ID and by number', () => {
+		const synced = {
+			id: 'I_1',
+			service: 'github',
+			metadata: { owner: 'Acme', repo: 'Web', number: 7 }
+		};
+		const jira = { id: '10001', service: 'jira', metadata: null };
+		const item = toWorkItem(issue({ syncedWith: [synced, jira] }), new Map());
+		expect(item?.links).toEqual(['github:I_1', 'github:acme/web#7']);
 	});
 
 	test('drops deleted and abandoned issues but keeps archived finished ones', () => {
@@ -175,6 +187,9 @@ describe('LinearSource', () => {
 		await expect(pull()).rejects.toBeInstanceOf(SignedOutError);
 		vi.stubGlobal('fetch', async () => new Response('', { status: 429, headers: { 'retry-after': '90' } }));
 		await expect(pull()).rejects.toMatchObject({ retryAfterMs: 90_000 });
+		await expect(pull()).rejects.toBeInstanceOf(RateLimitError);
+		const limited = { errors: [{ message: 'Slow down', extensions: { code: 'RATELIMITED' } }] };
+		vi.stubGlobal('fetch', async () => Response.json(limited, { status: 400 }));
 		await expect(pull()).rejects.toBeInstanceOf(RateLimitError);
 	});
 });

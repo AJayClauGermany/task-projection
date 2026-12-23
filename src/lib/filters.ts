@@ -1,4 +1,13 @@
-import { isOpen, STATUSES, type AgentRun, type Key, type Status, type WorkItem } from './model.ts';
+import {
+	isOpen,
+	PROVIDERS,
+	STATUSES,
+	type AgentRun,
+	type Key,
+	type Provider,
+	type Status,
+	type WorkItem
+} from './model.ts';
 
 /** In days. The longest is a whole number of weeks, because it is charted by week. */
 export const RANGES = [7, 14, 30, 84] as const;
@@ -8,6 +17,7 @@ export type Involvement = 'all' | 'agent' | 'human';
 
 export interface Filters {
 	text: string;
+	sources: Provider[];
 	teams: Key[];
 	projects: Key[];
 	people: Key[];
@@ -21,6 +31,7 @@ export interface Filters {
 
 export const NO_FILTERS: Readonly<Filters> = Object.freeze({
 	text: '',
+	sources: [],
 	teams: [],
 	projects: [],
 	people: [],
@@ -39,6 +50,7 @@ export function readFilters(params: ReadableParams): Filters {
 	const who = params.get('who');
 	return {
 		text: params.get('q') ?? '',
+		sources: params.getAll('source').filter((s): s is Provider => Object.hasOwn(PROVIDERS, s)),
 		teams: params.getAll('team'),
 		projects: params.getAll('project'),
 		people: params.getAll('person'),
@@ -52,6 +64,7 @@ export function readFilters(params: ReadableParams): Filters {
 export function writeFilters(filters: Filters): URLSearchParams {
 	const params = new URLSearchParams();
 	if (filters.text) params.set('q', filters.text);
+	for (const source of filters.sources) params.append('source', source);
 	for (const team of filters.teams) params.append('team', team);
 	for (const project of filters.projects) params.append('project', project);
 	for (const person of filters.people) params.append('person', person);
@@ -78,7 +91,7 @@ export function groupRuns(runs: Iterable<AgentRun>): RunsByItem {
 }
 
 export const hasAgent = (item: WorkItem, runs: RunsByItem) =>
-	item.delegate !== null || runs.has(item.key);
+	item.delegates.length > 0 || runs.has(item.key);
 
 /** Open items, plus those finished since `from`, that match every filter. */
 export function applyFilters(
@@ -87,6 +100,7 @@ export function applyFilters(
 	filters: Filters,
 	from: number
 ): WorkItem[] {
+	const sources = new Set(filters.sources);
 	const teams = new Set(filters.teams);
 	const projects = new Set(filters.projects);
 	const people = new Set(filters.people);
@@ -96,8 +110,9 @@ export function applyFilters(
 
 	const matches = (item: WorkItem) => {
 		if (!isOpen(item.status) && (item.closedAt ?? 0) < from) return false;
+		if (sources.size && !sources.has(item.provider)) return false;
 		if (teams.size && !(item.team && teams.has(item.team))) return false;
-		if (projects.size && !(item.project && projects.has(item.project))) return false;
+		if (projects.size && !item.projects.some((key) => projects.has(key))) return false;
 		if (statuses.size && !statuses.has(item.status)) return false;
 		if (labels.size && !item.labels.some((label) => labels.has(label.name))) return false;
 		if (filters.involvement !== 'all') {
@@ -105,8 +120,8 @@ export function applyFilters(
 		}
 		if (people.size) {
 			const involved =
-				(item.assignee !== null && people.has(item.assignee)) ||
-				(item.delegate !== null && people.has(item.delegate)) ||
+				item.assignees.some((key) => people.has(key)) ||
+				item.delegates.some((key) => people.has(key)) ||
 				runs.get(item.key)?.some((run) => people.has(run.agent));
 			if (!involved) return false;
 		}

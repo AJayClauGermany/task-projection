@@ -11,10 +11,10 @@ export const anItem = (fields: Partial<WorkItem> = {}): WorkItem => ({
 	statusName: 'In Progress',
 	priority: 0,
 	estimate: null,
-	assignee: null,
-	delegate: null,
+	assignees: [],
+	delegates: [],
 	team: null,
-	project: null,
+	projects: [],
 	labels: [],
 	createdAt: 0,
 	updatedAt: 0,
@@ -22,6 +22,7 @@ export const anItem = (fields: Partial<WorkItem> = {}): WorkItem => ({
 	closedAt: null,
 	dueAt: null,
 	history: [],
+	links: [],
 	...fields
 });
 

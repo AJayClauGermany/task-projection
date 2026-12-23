@@ -4,7 +4,7 @@ const optional = (value: string | undefined) => value?.trim() || undefined;
 
 export const variables = defineEnvVars({
 	SESSION_SECRET: {
-		description: 'Encrypts the login cookie. At least 32 characters.',
+		description: 'Encrypts the login cookies. At least 32 characters.',
 		schema: (value) => {
 			const secret = optional(value);
 			if (secret && secret.length < 32) {
@@ -17,5 +17,7 @@ export const variables = defineEnvVars({
 	LINEAR_CLIENT_SECRET: {
 		description: 'Linear OAuth client secret. Optional, because the flow uses PKCE.',
 		schema: optional
-	}
+	},
+	GITHUB_CLIENT_ID: { description: 'Client ID of the GitHub App.', schema: optional },
+	GITHUB_CLIENT_SECRET: { description: 'Client secret of the GitHub App.', schema: optional }
 });

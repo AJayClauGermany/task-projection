@@ -38,8 +38,8 @@ test('only a working session keeps counting without an end', () => {
 test('delegated work is credited to the agent, responsibility to the assignee', () => {
 	const history = [{ status: 'in_progress' as const, from: 150, to: null }];
 	const items = [
-		anItem({ key: 'a', assignee: 'me', delegate: 'bot', history }),
-		anItem({ key: 'b', assignee: 'me', history })
+		anItem({ key: 'a', assignees: ['me'], delegates: ['bot'], history }),
+		anItem({ key: 'b', assignees: ['me'], history })
 	];
 	const runs = groupRuns([aRun({ item: 'a', agent: 'bot', status: 'failed', updatedAt: 160 })]);
 	const stats = new Map(personStats(items, runs, period).map((s) => [s.person, s]));

@@ -2,7 +2,11 @@
 	import { Avatar } from '@svar-ui/svelte-core';
 	import type { Person } from '../model.ts';
 
-	let { person }: { person: Person | undefined } = $props();
+	/** Shows the first person and counts the others, to fit on one line. */
+	let { people }: { people: Person[] } = $props();
+
+	const person = $derived(people[0]);
+	const others = $derived(people.slice(1).map(({ name }) => name));
 </script>
 
 {#if person}
@@ -12,6 +16,7 @@
 			size={20}
 		/>
 		<span class="name">{person.name}</span>
+		{#if others.length}<span title={others.join(', ')}>+{others.length}</span>{/if}
 		{#if person.kind === 'agent'}<span class="kind">Agent</span>{/if}
 	</span>
 {:else}

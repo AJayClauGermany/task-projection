@@ -9,7 +9,7 @@
 		type AttentionReason,
 		type Period
 	} from '../metrics.ts';
-	import type { Key, Person, WorkItem } from '../model.ts';
+	import { RUN_STATUSES, type Key, type Person, type WorkItem } from '../model.ts';
 	import RunBadge from './RunBadge.svelte';
 	import ThroughputChart from './ThroughputChart.svelte';
 
@@ -48,7 +48,7 @@
 	);
 	let showAll = $state(false);
 
-	const nameOf = (key: Key | null) => (key && people.get(key)?.name) || 'Unassigned';
+	const nameOf = (key: Key) => people.get(key)?.name ?? 'Unknown';
 </script>
 
 <div class="overview">
@@ -74,7 +74,7 @@
 					{#if run}<RunBadge status={run.status} />{:else}{REASON[reason]}{/if}
 				</span>
 				<span class="title"><small>{item.identifier}</small> {item.title}</span>
-				<span class="meta">{nameOf(item.assignee)} · {ago(since, period.to)}</span>
+				<span class="meta">{item.assignees.map(nameOf).join(', ') || 'Unassigned'} · {ago(since, period.to)}</span>
 			</button>
 		{:else}
 			<p>Nothing is stuck, late or forgotten.</p>
@@ -95,7 +95,7 @@
 				<span class="meta">
 					{run.startedAt
 						? `for ${duration(runTime(run, { from: 0, to: period.to }))}`
-						: 'queued'}
+						: RUN_STATUSES[run.status]}
 				</span>
 			</button>
 		{:else}

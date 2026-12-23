@@ -3,7 +3,7 @@ import { COLLECTIONS, type Collection, type Key } from '../model.ts';
 import type { Batch } from '../sources/types.ts';
 
 /** Raise this when the model changes. The cache is only a copy, so old data is dropped, not migrated. */
-const VERSION = 1;
+const VERSION = 2;
 const PREFIX = 'task-projection/';
 
 export interface CacheMeta {

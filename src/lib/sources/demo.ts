@@ -80,7 +80,7 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 	const people: Person[] = [
 		...HUMANS.map((name) => ({ name, kind: 'human' as const })),
 		...AGENTS.map((name) => ({ name, kind: 'agent' as const }))
-	].map(({ name, kind }) => ({ key: key(name), name, kind, avatarUrl: null, active: true }));
+	].map(({ name, kind }) => ({ key: key(name), name, kind, avatarUrl: null, active: true, links: [] }));
 
 	const items: WorkItem[] = [];
 	const runs: AgentRun[] = [];
@@ -131,17 +131,18 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 			statusName: STATUS_NAMES[status],
 			priority: Math.floor(between(0, 5)),
 			estimate: pick([null, 1, 2, 3, 5]),
-			assignee: worked || next() < 0.6 ? key(pick(HUMANS)) : null,
-			delegate: delegated ? agent : null,
+			assignees: worked || next() < 0.6 ? [key(pick(HUMANS))] : [],
+			delegates: delegated ? [agent] : [],
 			team: key(team.id),
-			project: next() < 0.8 ? key(pick(team.projects)) : null,
+			projects: next() < 0.8 ? [key(pick(team.projects))] : [],
 			labels: next() < 0.7 ? [pick(LABELS)] : [],
 			createdAt: history[0].from,
 			updatedAt: lastChange,
 			startedAt: work?.from ?? null,
 			closedAt: closed ? lastChange : null,
 			dueAt: next() < 0.25 ? now + between(-4, 14) * DAY : null,
-			history
+			history,
+			links: []
 		};
 		items.push(item);
 

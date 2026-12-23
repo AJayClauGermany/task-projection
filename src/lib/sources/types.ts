@@ -11,8 +11,8 @@ export interface PullResult {
 }
 
 /**
- * A task provider. To add one: map its data onto the model in a class like LinearSource, give it a
- * read-only proxy route under `/api`, and list it in `openSource` and `/api/connections`.
+ * A task provider as the browser sees it: it maps the provider's data onto the model. Its server half
+ * is a ServerProvider. The README lists the steps to add one.
  */
 export interface TaskSource {
 	readonly connection: Connection;

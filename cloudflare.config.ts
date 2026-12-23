@@ -2,7 +2,7 @@ import { bindings, defineConfig } from 'cf/config';
 
 /**
  * Only used when building for Cloudflare. The app only sees variables listed here, and Cloudflare
- * requires each listed secret to be set. Without a Linear OAuth app, delete the two LINEAR_ lines.
+ * requires each listed secret to be set, so delete the lines of any login you do not offer.
  */
 export default defineConfig({
 	worker: {
@@ -12,7 +12,9 @@ export default defineConfig({
 		env: {
 			SESSION_SECRET: bindings.secret(),
 			LINEAR_CLIENT_ID: bindings.secret(),
-			LINEAR_CLIENT_SECRET: bindings.secret()
+			LINEAR_CLIENT_SECRET: bindings.secret(),
+			GITHUB_CLIENT_ID: bindings.secret(),
+			GITHUB_CLIENT_SECRET: bindings.secret()
 		}
 	}
 });
