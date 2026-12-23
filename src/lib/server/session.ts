@@ -64,7 +64,10 @@ export async function freshSession(
 		return null;
 	}
 	try {
-		const renewed = { ...session, tokens: await provider.refreshTokens(refreshToken) };
+		const renewed = {
+			...session,
+			tokens: await provider.refreshTokens(refreshToken)
+		};
 		await save(cookies, provider, renewed);
 		return renewed;
 	} catch (cause) {

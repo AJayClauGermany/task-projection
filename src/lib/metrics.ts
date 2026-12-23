@@ -67,7 +67,14 @@ const doneIn = (item: WorkItem, period: Period) =>
 	item.closedAt <= period.to;
 
 export function summarize(items: WorkItem[], runs: RunsByItem, period: Period): Summary {
-	const summary = { open: 0, inProgress: 0, inReview: 0, done: 0, doneWithAgent: 0, overdue: 0 };
+	const summary = {
+		open: 0,
+		inProgress: 0,
+		inReview: 0,
+		done: 0,
+		doneWithAgent: 0,
+		overdue: 0
+	};
 	for (const item of items) {
 		if (isOpen(item.status)) summary.open++;
 		if (item.status === 'in_progress') summary.inProgress++;
@@ -202,7 +209,12 @@ export function needsAttention(items: WorkItem[], runs: RunsByItem, now: number)
 	for (const item of items) {
 		const run = latestStuckRun(item, runs);
 		if (run) {
-			found.push({ item, run, reason: run.status as AttentionReason, since: run.updatedAt });
+			found.push({
+				item,
+				run,
+				reason: run.status as AttentionReason,
+				since: run.updatedAt
+			});
 		} else if (isOverdue(item, now)) {
 			found.push({ item, run: null, reason: 'overdue', since: item.dueAt! });
 		} else if (item.status === 'in_progress') {

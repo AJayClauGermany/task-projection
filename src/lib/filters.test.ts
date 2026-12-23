@@ -21,17 +21,38 @@ describe('URL', () => {
 
 	test('defaults leave no trace, and unknown values fall back', () => {
 		expect(writeFilters({ ...NO_FILTERS }).toString()).toBe('');
-		expect(readFilters(new URLSearchParams('days=5&who=x&status=nope&source=jira'))).toEqual(NO_FILTERS);
+		expect(readFilters(new URLSearchParams('days=5&who=x&status=nope&source=jira'))).toEqual(
+			NO_FILTERS
+		);
 	});
 });
 
 describe('applyFilters', () => {
 	const items = [
-		anItem({ key: 'mine', assignees: ['me'], team: 't1', title: 'Fix login page' }),
-		anItem({ key: 'delegated', assignees: ['me'], delegates: ['bot'], team: 't2' }),
-		anItem({ key: 'ran', assignees: ['you', 'us'], labels: [{ name: 'Bug', color: '' }] }),
+		anItem({
+			key: 'mine',
+			assignees: ['me'],
+			team: 't1',
+			title: 'Fix login page'
+		}),
+		anItem({
+			key: 'delegated',
+			assignees: ['me'],
+			delegates: ['bot'],
+			team: 't2'
+		}),
+		anItem({
+			key: 'ran',
+			assignees: ['you', 'us'],
+			labels: [{ name: 'Bug', color: '' }]
+		}),
 		anItem({ key: 'old', status: 'done', closedAt: 10 }),
-		anItem({ key: 'recent', provider: 'github', status: 'done', closedAt: 100 })
+		anItem({
+			key: 'recent',
+			provider: 'github',
+			status: 'done',
+			closedAt: 100
+		})
 	];
 	const runs = groupRuns([aRun({ item: 'ran', agent: 'helper' })]);
 	const keys = (filters: Partial<Filters>) =>

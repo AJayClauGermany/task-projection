@@ -43,8 +43,19 @@ test('delegated work is credited to the agent, responsibility to the assignee', 
 	];
 	const runs = groupRuns([aRun({ item: 'a', agent: 'bot', status: 'failed', updatedAt: 160 })]);
 	const stats = new Map(personStats(items, runs, period).map((s) => [s.person, s]));
-	expect(stats.get('me')).toMatchObject({ open: 1, delegated: 1, timeInProgress: 50, runs: 0 });
-	expect(stats.get('bot')).toMatchObject({ open: 1, delegated: 0, timeInProgress: 50, runs: 1, stuck: 1 });
+	expect(stats.get('me')).toMatchObject({
+		open: 1,
+		delegated: 1,
+		timeInProgress: 50,
+		runs: 0
+	});
+	expect(stats.get('bot')).toMatchObject({
+		open: 1,
+		delegated: 0,
+		timeInProgress: 50,
+		runs: 1,
+		stuck: 1
+	});
 });
 
 describe('needsAttention', () => {

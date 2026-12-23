@@ -4,7 +4,10 @@ import { OPERATIONS } from './operations.ts';
 
 const API = 'https://api.github.com';
 // GitHub refuses requests without a user agent, and Cloudflare Workers send none by default.
-const HEADERS = { 'user-agent': 'task-projection', accept: 'application/vnd.github+json' };
+const HEADERS = {
+	'user-agent': 'task-projection',
+	accept: 'application/vnd.github+json'
+};
 
 const bearer = (credentials: Credentials) =>
 	`Bearer ${credentials.kind === 'key' ? credentials.apiKey : credentials.tokens.accessToken}`;
@@ -85,7 +88,11 @@ export const github: ServerProvider = {
 		});
 		if (response.status === 401) return null;
 		if (!response.ok) throw new Error(`GitHub is unavailable (${response.status})`);
-		const user = (await response.json()) as { id: number; login: string; name: string | null };
+		const user = (await response.json()) as {
+			id: number;
+			login: string;
+			name: string | null;
+		};
 		// GitHub has no workspace. What is shown is whatever this user may read.
 		return {
 			provider: 'github',

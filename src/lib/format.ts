@@ -19,7 +19,10 @@ export function ago(time: number, now: number): string {
 	return `${Math.floor(minutes / (24 * 60))}d ago`;
 }
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const dayFormat = new Intl.DateTimeFormat(undefined, {
+	month: 'short',
+	day: 'numeric'
+});
 export const day = (time: number) => dayFormat.format(time);
 
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {

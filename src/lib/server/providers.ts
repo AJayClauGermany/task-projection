@@ -4,7 +4,10 @@ import { github } from './github/provider.ts';
 import { linear } from './linear/provider.ts';
 import type { ServerProvider } from './provider.ts';
 
-export const providers: Readonly<Record<AccountProvider, ServerProvider>> = { linear, github };
+export const providers: Readonly<Record<AccountProvider, ServerProvider>> = {
+	linear,
+	github
+};
 
 /** For route parameters and form fields. */
 export function findProvider(id: unknown): ServerProvider {

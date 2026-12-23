@@ -5,7 +5,10 @@ import { ACCOUNT, OPERATIONS } from './operations.ts';
 const API = 'https://api.linear.app';
 
 async function requestToken(params: Record<string, string>): Promise<TokenSet> {
-	const body = new URLSearchParams({ ...params, client_id: LINEAR_CLIENT_ID ?? '' });
+	const body = new URLSearchParams({
+		...params,
+		client_id: LINEAR_CLIENT_ID ?? ''
+	});
 	if (LINEAR_CLIENT_SECRET) body.set('client_secret', LINEAR_CLIENT_SECRET);
 
 	const response = await fetch(`${API}/oauth/token`, { method: 'POST', body });
@@ -77,7 +80,10 @@ export const linear: ServerProvider = {
 		requestToken({ grant_type: 'refresh_token', refresh_token: refreshToken }),
 
 	revoke: (token) =>
-		fetch(`${API}/oauth/revoke`, { method: 'POST', body: new URLSearchParams({ token }) }),
+		fetch(`${API}/oauth/revoke`, {
+			method: 'POST',
+			body: new URLSearchParams({ token })
+		}),
 
 	async account(credentials) {
 		const response = await query(credentials, ACCOUNT, {});
