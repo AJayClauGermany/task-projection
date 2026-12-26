@@ -1,6 +1,7 @@
 # Task Projection
 
-One view of what a team's people and LLM agents are working on, across Linear and GitHub Issues.
+One view of what a team's people and LLM agents are working on, across Linear and GitHub Issues, with
+the state of their pull requests. Changes made here are written back to where the item lives.
 
 Built with SvelteKit 3 and [SVAR](https://svar.dev/svelte/) components. Runs on Vercel or Cloudflare
 Workers, without a database.
@@ -30,11 +31,42 @@ Register a [GitHub App](https://github.com/settings/apps/new), not an OAuth app,
 include write access:
 
 - Callback URL `<origin>/auth/github/callback`; no webhook.
-- Repository permissions, read-only: Issues, Pull requests.
-- Organization permissions, read-only: Projects. This lets it use the status on your project boards.
+- Repository permissions, read and write: Issues, Pull requests. Read-only also works, but then nothing
+  can be changed from here.
+- Repository permissions, read-only and optional: Checks, Commit statuses. They show whether the checks
+  of a pull request pass.
+- Organization permissions, read and write: Projects. This lets it use the status on your project
+  boards, and move items there.
 
 Then install it on the repositories to show. Personal
 [fine-grained tokens](https://github.com/settings/personal-access-tokens/new) need the same permissions.
+
+An app that was registered for reading only needs these permissions added, and GitHub then asks the
+owner of each installation to approve them.
+
+### Linear and Git
+
+Linear follows pull requests by itself once its [Git integration](https://linear.app/docs/github) is
+connected in the workspace settings. That is also where its teams are tied to repositories. This app
+shows what Linear knows. Without the integration, a linked pull request is just a link, but its state
+still shows when it is on GitHub and that account is connected here too.
+
+## Changing things
+
+Open an item to:
+
+- write a message. `@` mentions reach people and agents. An item synced between Linear and GitHub shows
+  one conversation for each, because only messages in Linear's synced thread appear on both sides;
+- set its status, from the workflow its team really has;
+- assign people, or take it with **Assign to me**;
+- link a pull request, or copy what makes a new one link itself.
+
+**New item** creates one in a Linear team or a GitHub repository. The view **Up for grabs** lists what
+nobody has taken yet.
+
+Each change is made at the provider under the name of whoever is logged in, with their permissions, and
+shows here once the provider confirms it. Logins from before this was possible can only read: log in
+again under **Accounts**. In demo mode, changes last until the page is reloaded.
 
 ## Views
 
@@ -88,7 +120,10 @@ Neither tool tracks time. Times are derived from status history and agent sessio
 | Agent work | Runs with a status | Agent sessions, with times and "needs input" | Linked pull requests by a bot or from an agent's branch (`claude/`, `codex/`, `cursor/`, `devin/`) |
 | Projects | Several per item, with dates and health | One | Project boards, with dates from their latest status update |
 | Milestones | One per item | Belong to a project | Belong to a repository |
-| Comments | Loaded when an item is opened | The latest 50 | The latest 50 |
+| Comments | Loaded when an item is opened | The latest 50. Mentions are sent as profile links | The latest 50 |
+| Setting the status | Only what the login may set | The team's workflow | Issue status, else a column of the board, else open or closed |
+| Assigning | People | One | Several, and bots |
+| Pull requests | State and link | Attachments, with the state from its Git integration. A new link may be on GitHub, GitLab or Bitbucket | Those that close the issue. Merging one closes it |
 | Priority, estimate | 0 to 4, a number | Built in | Issue field, board field or label, by name |
 | Due date | End of that day | Built in | "Target date" field, else the milestone's |
 | Changes | Every minute, all daily | One query | Per changed repository. Open issues again every 15 minutes, because board moves may not count as a change |
@@ -103,8 +138,11 @@ Workspace ─┬─ LinearSource ─┬─ /api/<provider>/* ── adds token, 
    └── unify, filters, metrics, views (all in memory)
 ```
 
-- The dashboard is a static page. The server only handles login and forwards fixed, read-only queries
-  (`operations.ts` of each provider), passing responses through unparsed.
+- The dashboard is a static page. The server only handles login and forwards a fixed list of queries and
+  changes (`operations.ts` of each provider), passing responses through unparsed. A script in the page
+  can do nothing that is not on that list, and nothing on it deletes.
+- A change answers with the item as it is now, which replaces the one on screen and in the cache. A sync
+  that was already running cannot undo that.
 - The browser loads all open issues plus 90 days of finished ones, caches them, and then asks only for
   changes once a minute while the tab is visible. Filtering never touches the network.
 - The providers sync independently: one that fails or needs a new login does not stop the others.
@@ -116,7 +154,8 @@ Workspace ─┬─ LinearSource ─┬─ /api/<provider>/* ── adds token, 
 1. Add it to `ACCOUNT_PROVIDERS` and `PROVIDERS` in `src/lib/model.ts`. The compiler then points at
    the places that need an entry.
 2. Server: a `ServerProvider` (`src/lib/server/provider.ts`) with its token rules and queries.
-3. Browser: a `TaskSource` (`src/lib/sources/types.ts`) that maps its data onto the model.
+3. Browser: a `TaskSource` (`src/lib/sources/types.ts`) that maps its data onto the model
+   and makes the changes.
    `src/lib/sources/common.ts` has the shared parts, such as reading a status from its name.
 
 Routes, cookies, sync, cache, views, filters and metrics need no changes.

@@ -6,12 +6,13 @@ export interface Segment {
 	person?: Person;
 }
 
-/** Linear writes a mention as a link to the profile in some places. */
-const PROFILE_LINK = /\[[^\]]*\]\(https:\/\/linear\.app\/[^/)]+\/profiles\/([^)\s]+)\)/g;
+/** Linear writes a mention as a link to the profile in some places, or just as its address. */
+const PROFILE_LINK =
+	/\[[^\]]*\]\(https:\/\/linear\.app\/[^/)]+\/profiles\/([^)\s]+)\)|https:\/\/linear\.app\/[^/\s]+\/profiles\/([\w%-]+(?:\.[\w%-]+)*)/g;
 
 /** Finds who a message addresses. An @ that belongs to nobody we know stays plain text. */
 export function splitMentions(body: string, people: Iterable<Person>): Segment[] {
-	const text = body.replace(PROFILE_LINK, (_, handle: string) => `@${decodeURIComponent(handle)}`);
+	const text = body.replace(PROFILE_LINK, (_, linked?: string, plain?: string) => `@${decodeURIComponent(linked ?? plain ?? '')}`);
 	const lower = text.toLowerCase();
 	const known = [...people]
 		.filter((person) => person.handle)

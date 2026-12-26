@@ -54,7 +54,7 @@ export const github: ServerProvider = {
 	refreshMarginMs: 60 * 60 * 1000,
 	refreshOnlyOn: 'repositories',
 
-	/** A GitHub App has no scopes: what it may read is part of its registration. */
+	/** A GitHub App has no scopes: what it may do is part of its registration. */
 	authorizeUrl(redirectUri, state, challenge) {
 		const params = new URLSearchParams({
 			client_id: GITHUB_CLIENT_ID ?? '',

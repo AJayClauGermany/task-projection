@@ -1,37 +1,48 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { Button, Segmented, TextArea } from '@svar-ui/svelte-core';
 	import { dateTime } from '../format.ts';
 	import { awaited, splitMentions } from '../mentions.ts';
 	import { isOpen, PROVIDERS, type Comment, type Person, type WorkItem } from '../model.ts';
 	import { COMMENTS } from '../sources/common.ts';
 	import PersonTag from './PersonTag.svelte';
+	import Problem from './Problem.svelte';
 
 	interface Props {
-		item: WorkItem;
-		load: (item: WorkItem) => Promise<Comment[]>;
+		/** The item at each provider that has it. */
+		places: WorkItem[];
+		/** The one whose conversation this is. */
+		place: WorkItem;
+		onplace: (key: string) => void;
+		comments: Comment[] | 'loading' | 'failed';
+		send: (item: WorkItem, body: string) => Promise<unknown>;
 		/** Everyone who could be addressed, with the handles of the item's provider. */
 		mentionable: Person[];
 		/** The person as shown elsewhere: merged across providers, and known to be a bot or not. */
 		identify: (person: Person) => Person;
 	}
-	let { item, load, mentionable, identify }: Props = $props();
+	let { places, place, onplace, comments, send, mentionable, identify }: Props = $props();
 
-	// The item object changes with every sync. Only a real change is a reason to load again.
-	const version = $derived(`${item.key} ${item.updatedAt}`);
-	let comments = $state.raw<Comment[] | 'loading' | 'failed'>('loading');
-	$effect(() => {
-		void version;
-		let outdated = false;
-		load(untrack(() => item))
-			.catch(() => 'failed' as const)
-			.then((result) => {
-				if (!outdated) comments = result;
-			});
-		return () => (outdated = true);
-	});
+	let draft = $state('');
+	let sending = $state(false);
+	let problem = $state.raw<unknown>(null);
+
+	async function post(event: SubmitEvent) {
+		event.preventDefault();
+		const body = draft.trim();
+		if (!body || sending) return;
+		sending = true;
+		problem = null;
+		try {
+			await send(place, body);
+			draft = '';
+		} catch (cause) {
+			problem = cause;
+		}
+		sending = false;
+	}
 
 	const messages = $derived(typeof comments === 'string' ? [] : read(comments));
-	const waiting = $derived(isOpen(item.status) ? awaited(messages) : []);
+	const waiting = $derived(isOpen(place.status) ? awaited(messages) : []);
 
 	function read(comments: Comment[]) {
 		const authors = comments.flatMap(({ author }) => author ?? []);
@@ -54,11 +65,20 @@
 </script>
 
 <h3>Conversation</h3>
+{#if places.length > 1}
+	<div class="places">
+		<Segmented
+			options={places.map(({ key, provider }) => ({ id: key, label: PROVIDERS[provider].label }))}
+			value={place.key}
+			onchange={({ value }) => onplace(String(value))}
+		/>
+	</div>
+{/if}
 {#if comments === 'loading'}
 	<p class="muted">Loading messages…</p>
 {:else if comments === 'failed'}
 	<p class="muted">
-		The messages could not be loaded from {PROVIDERS[item.provider].label}.
+		The messages could not be loaded from {PROVIDERS[place.provider].label}.
 	</p>
 {:else}
 	{#if waiting.length}
@@ -92,6 +112,21 @@
 	{/each}
 {/if}
 
+<form onsubmit={post}>
+	<TextArea
+		bind:value={draft}
+		title="Your message"
+		placeholder="Write a message. Use @ to address someone."
+		disabled={sending}
+	/>
+	<Problem error={problem} />
+	<div class="send">
+		<Button type="primary" disabled={sending || !draft.trim()}>
+			{sending ? 'Sending…' : `Send to ${PROVIDERS[place.provider].label}`}
+		</Button>
+	</div>
+</form>
+
 <style>
 	h3 {
 		margin: 22px 0 6px;
@@ -119,6 +154,20 @@
 	/* The same color as the "Bot" tag: this message is to or from a bot. */
 	.bot {
 		border-left-color: var(--bot);
+	}
+	form {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding-top: 12px;
+		border-top: 1px solid var(--line);
+	}
+	.send {
+		display: flex;
+		justify-content: flex-end;
+	}
+	.places {
+		margin-bottom: 8px;
 	}
 	.body {
 		margin: 4px 0;

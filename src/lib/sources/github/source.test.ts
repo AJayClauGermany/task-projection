@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { priorityFromName, statusFromName } from '../common.ts';
-import { RateLimitError, SignedOutError, type Batch } from '../types.ts';
+import { ForbiddenError, RateLimitError, SignedOutError, type Batch } from '../types.ts';
 import {
 	normalizeIssue,
+	toChoices,
 	type GitHubActor,
+	type GitHubChoices,
 	type GitHubEvent,
 	type GitHubIssue,
 	type GitHubPullRequest
@@ -57,6 +59,7 @@ const pull = (fields: Partial<GitHubPullRequest> = {}): GitHubPullRequest => ({
 	createdAt: on(5),
 	updatedAt: on(6),
 	closedAt: null,
+	reviewDecision: null,
 	author: ada,
 	...fields
 });
@@ -305,6 +308,123 @@ describe('people, agents and fields', () => {
 	});
 });
 
+test('pull requests show what they wait for', () => {
+	const { item } = normalize({
+		closedByPullRequestsReferences: {
+			nodes: [
+				pull({ url: 'https://github.com/Acme/web/pull/8', reviewDecision: 'APPROVED' }),
+				pull({ reviewDecision: 'CHANGES_REQUESTED' }),
+				pull({ reviewDecision: 'REVIEW_REQUIRED' }),
+				pull({ isDraft: true, reviewDecision: 'APPROVED' }),
+				pull({ state: 'MERGED', reviewDecision: 'APPROVED' })
+			]
+		}
+	});
+	expect(item.pullRequests[0].label).toBe('web#8');
+	expect(item.pullRequests.map(({ state }) => state)).toEqual([
+		'approved',
+		'changes_requested',
+		'open',
+		'draft',
+		'merged'
+	]);
+	expect(item.autoLink).toBe('Closes Acme/web#7');
+});
+
+describe('choices', () => {
+	const offered = (fields: Partial<GitHubChoices> = {}) =>
+		toChoices({
+			state: 'OPEN',
+			stateReason: null,
+			viewerCanClose: true,
+			viewerCanReopen: true,
+			viewerCanAssign: true,
+			viewerCanSetStatus: true,
+			status: null,
+			assignedActors: { nodes: [{ ...ada, id: 'U_7' }] },
+			suggestedActors: {
+				nodes: [
+					{ ...ada, id: 'U_7' },
+					{ ...copilot, id: 'BOT_9' }
+				]
+			},
+			repository: { planningStatuses: { nodes: [] } },
+			projectItems: { nodes: [] },
+			...fields
+		});
+	const names = (choices: ReturnType<typeof offered>) => choices.statuses.map(({ name }) => name);
+	const current = ({ statuses, status }: ReturnType<typeof offered>) =>
+		statuses.find(({ id }) => id === status)?.name;
+	const onBoard = (viewerCanUpdate: boolean) => ({
+		nodes: [
+			{
+				id: 'PVTI_1',
+				project: {
+					id: 'P_1',
+					closed: false,
+					viewerCanUpdate,
+					field: {
+						id: 'F_1',
+						options: [
+							{ id: 'a', name: 'Todo' },
+							{ id: 'b', name: 'In progress' }
+						]
+					}
+				},
+				status: { name: 'In progress', optionId: 'b' }
+			}
+		]
+	});
+
+	test('follow what decides the status: the issue, its board, or open and closed', () => {
+		const planning = {
+			nodes: [
+				{ id: 's1', name: 'Building', category: { key: 'started', state: 'OPEN' as const } },
+				{ id: 's2', name: 'Shipped', category: { key: 'completed', state: 'CLOSED' as const } },
+				{ id: 's3', name: 'Duplicate', category: { key: 'duplicate', state: 'CLOSED' as const } }
+			]
+		};
+		const own = offered({
+			status: { id: 's1' },
+			repository: { planningStatuses: planning },
+			projectItems: onBoard(true)
+		});
+		expect(own.statuses.map(({ name, status }) => [name, status])).toEqual([
+			['Building', 'in_progress'],
+			['Shipped', 'done']
+		]);
+		expect(current(own)).toBe('Building');
+
+		const board = offered({ projectItems: onBoard(true) });
+		expect(names(board)).toEqual(['Todo', 'In progress', 'Closed', 'Closed as not planned']);
+		expect(current(board)).toBe('In progress');
+
+		const plain = offered({ projectItems: onBoard(false) });
+		expect(names(plain)).toEqual(['Open', 'Closed', 'Closed as not planned']);
+		expect(current(plain)).toBe('Open');
+
+		const closed = offered({ state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+		expect(names(closed)).toEqual(['Open', 'Closed as not planned']);
+		expect(current(closed)).toBe('Closed as not planned');
+	});
+
+	test('are empty where this login may change nothing', () => {
+		expect(offered({ viewerCanClose: false, viewerCanAssign: false })).toMatchObject({
+			statuses: [],
+			assignees: []
+		});
+	});
+
+	test('list everyone once, with bots', () => {
+		const { assignees, assigned } = offered();
+		expect(assignees.map(({ id, person }) => [id, person.name])).toEqual([
+			['U_7', 'Ada'],
+			['BOT_9', 'Copilot']
+		]);
+		expect(assigned).toEqual(['U_7']);
+	});
+});
+
 describe('GitHubSource', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
@@ -455,6 +575,82 @@ describe('GitHubSource', () => {
 		);
 		expect((await pullAll()).items).toHaveLength(2);
 		expect(calls.map((call) => call.first)).toEqual([50, 16, 50, 16]);
+	});
+
+	describe('changes', () => {
+		const changed = (fields: Partial<GitHubIssue> = {}) => ({
+			...issue(fields),
+			repository: REPO
+		});
+		function answer(answers: Record<string, object>) {
+			const calls: [string, object][] = [];
+			vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+				const op = url.split('/').pop()!;
+				calls.push([op, JSON.parse(String(init.body))]);
+				return Response.json(answers[op]);
+			});
+			return calls;
+		}
+		const source = () => new GitHubSource(connection);
+
+		test('move the entry on the board, and return the issue behind it', async () => {
+			const move = { project: 'P_1', item: 'PVTI_1', field: 'F_1', option: 'a' };
+			const content = changed({ projectItems: board('Todo') });
+			const calls = answer({
+				moveOnBoard: { data: { updateProjectV2ItemFieldValue: { projectV2Item: { content } } } }
+			});
+			const batch = await source().setStatus('github:I_1', JSON.stringify(['moveOnBoard', move]));
+			expect(calls).toEqual([['moveOnBoard', move]]);
+			expect(batch.items).toMatchObject([
+				{ key: 'github:I_1', identifier: 'web#7', status: 'todo' }
+			]);
+		});
+
+		test('assign only the difference, so others stay assigned', async () => {
+			const payload = { data: { assignees: { assignable: changed() } } };
+			const calls = answer({ assign: payload, unassign: payload });
+			await source().setAssignees('github:I_1', ['a', 'b'], ['b', 'c']);
+			expect(calls).toEqual([
+				['assign', { id: 'I_1', people: ['c'] }],
+				['unassign', { id: 'I_1', people: ['a'] }]
+			]);
+		});
+
+		test('link a pull request by its address, and only one that exists', async () => {
+			const url = 'https://github.com/Acme/web/pull/8';
+			const calls = answer({
+				pullRequest: { data: { resource: pull({ url }) } },
+				linkPullRequest: {
+					data: {
+						addCloseIssueReferences: {
+							issue: changed({ closedByPullRequestsReferences: { nodes: [pull({ url })] } })
+						}
+					}
+				}
+			});
+			const batch = await source().linkPullRequest('github:I_1', url);
+			expect(calls[1]).toEqual(['linkPullRequest', { id: 'I_1', pull: 'PR_1' }]);
+			expect(batch.items?.[0].pullRequests).toMatchObject([{ label: 'web#8' }]);
+
+			answer({ pullRequest: { data: { resource: null } } });
+			await expect(source().linkPullRequest('github:I_1', url)).rejects.toThrow('no such pull');
+		});
+
+		test('that were made count as made, even if part of the answer is not readable', async () => {
+			const errors = [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }];
+			const close = JSON.stringify(['close', { reason: 'COMPLETED' }]);
+			const closed = changed({ state: 'CLOSED', stateReason: 'COMPLETED', projectItems: null });
+			answer({ close: { data: { closeIssue: { issue: closed } }, errors } });
+			const batch = await source().setStatus('github:I_1', close);
+			expect(batch.items).toMatchObject([{ status: 'done' }]);
+
+			for (const closeIssue of [null, { issue: null }]) {
+				answer({ close: { data: { closeIssue }, errors } });
+				await expect(source().setStatus('github:I_1', close)).rejects.toBeInstanceOf(
+					ForbiddenError
+				);
+			}
+		});
 	});
 
 	test('reports a lost login, and limits that come with status 200', async () => {

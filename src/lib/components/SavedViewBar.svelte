@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { SavedViews } from '../client/preferences.svelte.ts';
-	import { writeFilters, NO_FILTERS, type Filters } from '../filters.ts';
+	import { writeFilters, NO_FILTERS, NOBODY, type Filters } from '../filters.ts';
 	import type { Connection, Key, Person } from '../model.ts';
 
 	interface Props {
@@ -27,6 +27,10 @@
 			.filter((key) => tables.people.has(key));
 		return [
 			...(me.length ? [preset('My work', 'list', { people: me })] : []),
+			preset('Up for grabs', 'list', {
+				people: [NOBODY],
+				statuses: ['triage', 'backlog', 'todo']
+			}),
 			preset('Agent work', 'board', { involvement: 'agent' }),
 			preset('Waiting for review', 'list', { statuses: ['in_review'] })
 		];

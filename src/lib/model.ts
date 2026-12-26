@@ -8,11 +8,30 @@ export const ACCOUNT_PROVIDERS = ['linear', 'github'] as const;
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
 export type Provider = AccountProvider | 'demo';
 
-/** What each provider calls itself, and what plays the part of a team there. */
-export const PROVIDERS: Readonly<Record<Provider, { label: string; team: string }>> = {
-	linear: { label: 'Linear', team: 'Team' },
-	github: { label: 'GitHub', team: 'Repository' },
-	demo: { label: 'Demo', team: 'Team' }
+interface ProviderWording {
+	label: string;
+	/** What plays the part of a team there. */
+	team: string;
+	/** How to use an item's `autoLink`. */
+	autoLink: string;
+}
+
+export const PROVIDERS: Readonly<Record<Provider, ProviderWording>> = {
+	linear: {
+		label: 'Linear',
+		team: 'Team',
+		autoLink: 'A pull request from a branch with this name links itself'
+	},
+	github: {
+		label: 'GitHub',
+		team: 'Repository',
+		autoLink: 'A pull request with this in its description links itself'
+	},
+	demo: {
+		label: 'Demo',
+		team: 'Team',
+		autoLink: 'A pull request from a branch with this name links itself'
+	}
 };
 
 export interface Connection {
@@ -65,6 +84,28 @@ export interface StatusSpan {
 	to: number | null;
 }
 
+export const PULL_STATES = {
+	draft: 'Draft',
+	open: 'Open',
+	changes_requested: 'Changes requested',
+	approved: 'Approved',
+	merged: 'Merged',
+	closed: 'Closed'
+} as const;
+
+export type PullState = keyof typeof PULL_STATES;
+
+export interface PullRequest {
+	url: string;
+	/** Such as web#12. */
+	label: string;
+	title: string;
+	/** Null when the provider only knows the link. */
+	state: PullState | null;
+	/** The automated checks. Null when there are none, or when they were not asked for. */
+	checks: 'passing' | 'failing' | 'running' | null;
+}
+
 export interface WorkItem {
 	key: Key;
 	provider: Provider;
@@ -85,6 +126,10 @@ export interface WorkItem {
 	projects: Key[];
 	milestone: Key | null;
 	labels: { name: string; color: string }[];
+	/** Linked to the item at its provider. Long lists are cut off. */
+	pullRequests: PullRequest[];
+	/** What a pull request has to contain so that the provider links it to this item. */
+	autoLink: string | null;
 	createdAt: number;
 	updatedAt: number;
 	startedAt: number | null;
@@ -171,7 +216,7 @@ export interface Milestone {
 	progress: number | null;
 }
 
-/** A message on an item. Loaded when someone opens the item, and not cached. */
+/** A message on an item. */
 export interface Comment {
 	key: Key;
 	/** Null when the account was deleted. */
@@ -180,6 +225,28 @@ export interface Comment {
 	body: string;
 	url: string;
 	createdAt: number;
+}
+
+/** Loaded when someone opens an item, and not cached. */
+export interface Details {
+	/** Markdown, as written. */
+	description: string;
+	/** The latest messages, oldest first. */
+	comments: Comment[];
+}
+
+/**
+ * What an item can be changed to by this login. The IDs only mean something to the source that made
+ * them. A list is empty when that part cannot be changed.
+ */
+export interface Choices {
+	statuses: { id: string; name: string; status: Status }[];
+	/** Null when the item is in none of them. */
+	status: string | null;
+	assignees: { id: string; person: Person }[];
+	assigned: string[];
+	/** Whether several people can be assigned at once. */
+	several: boolean;
 }
 
 export interface Entities {

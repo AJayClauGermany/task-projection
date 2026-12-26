@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { Person, Tables } from './model.ts';
+import type { Person, PullRequest, Tables } from './model.ts';
 import { aPerson, aRun, anItem } from './testing.ts';
 import { unify } from './unify.ts';
 
@@ -60,6 +60,34 @@ test('a synced issue is shown once and keeps the agent work done on its copy', (
 	expect(merged.items.get('linear:1')?.delegates).toEqual(['github:bot']);
 	expect(merged.runs.get('github:r')?.item).toBe('linear:1');
 	expect(copies.get('linear:1')).toEqual([github]);
+});
+
+test('pull requests known on both sides are listed once, as GitHub sees them', () => {
+	const pull = (url: string, state: PullRequest['state']) => ({
+		url,
+		label: '',
+		title: '',
+		state,
+		checks: null
+	});
+	const { tables: merged } = unify(
+		tables({
+			items: [
+				anItem({
+					key: 'linear:1',
+					links: ['github:I_1'],
+					pullRequests: [pull('https://github.com/Acme/web/pull/1', null), pull('b', 'open')]
+				}),
+				anItem({
+					key: 'github:I_1',
+					provider: 'github',
+					pullRequests: [pull('https://github.com/acme/web/pull/1', 'approved')]
+				})
+			]
+		})
+	);
+	const pulls = merged.items.get('linear:1')?.pullRequests;
+	expect(pulls?.map(({ state }) => state)).toEqual(['approved', 'open']);
 });
 
 test('without links nothing is touched', () => {

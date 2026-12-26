@@ -24,6 +24,13 @@ test('finds who a message addresses, and prefers the longest handle', () => {
 	]);
 });
 
+test('reads the address of a profile as a mention', () => {
+	expect(mentioned('https://linear.app/acme/profiles/ada, can you look?')).toEqual(
+		mentioned('@ada, can you look?')
+	);
+	expect(mentioned('Ask https://linear.app/acme/profiles/ada.')).toHaveLength(1);
+});
+
 test('leaves everything else alone', () => {
 	expect(mentioned('mail me@ada.dev, @adam, @ada-lovelace or `@ada`')).toEqual([]);
 	const body = 'Hi @ada, is `x` ok?\nThanks';

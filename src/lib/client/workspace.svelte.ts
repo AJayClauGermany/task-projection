@@ -2,10 +2,13 @@ import {
 	COLLECTIONS,
 	connectionId,
 	PROVIDERS,
+	type Choices,
 	type Collection,
 	type Comment,
 	type Connection,
+	type Details,
 	type Key,
+	type PullRequest,
 	type Tables,
 	type WorkItem
 } from '../model.ts';
@@ -25,6 +28,8 @@ interface Feed {
 	meta: CacheMeta | null;
 	/** Not to be pulled before this time, because the provider asked for a pause. */
 	pausedUntil: number;
+	/** Changed here since the current pull began. What that pull says about them may be older. */
+	changed: Set<Key>;
 }
 
 export interface Problem {
@@ -90,10 +95,57 @@ export class Workspace {
 		};
 	}
 
-	/** The conversation on an item. Straight from its provider, since only open items need it. */
-	async comments(item: WorkItem): Promise<Comment[]> {
-		const feed = this.#feeds.find(({ source }) => source.connection.provider === item.provider);
-		return feed ? feed.source.comments(item.key) : [];
+	#feedOf(key: Key): Feed {
+		const feed = this.#feeds.find(({ source }) =>
+			key.startsWith(`${source.connection.provider}:`)
+		);
+		if (!feed) throw new Error('The provider of this item is not connected.');
+		return feed;
+	}
+
+	/** The text of an item. Straight from its provider, since only open items need it. */
+	async details(item: WorkItem): Promise<Details> {
+		return this.#feedOf(item.key).source.details(item.key);
+	}
+
+	async choices(item: WorkItem): Promise<Choices> {
+		return this.#feedOf(item.key).source.choices(item.key);
+	}
+
+	/** Where a pull request stands right now. Null when no connected account can tell. */
+	async pullRequest(url: string): Promise<PullRequest | null> {
+		for (const { source } of this.#feeds) {
+			const pull = await source.pullRequest?.(url);
+			if (pull) return pull;
+		}
+		return null;
+	}
+
+	async comment(item: WorkItem, body: string): Promise<Comment> {
+		return this.#feedOf(item.key).source.comment(item.key, body);
+	}
+
+	/** Writes to the provider first and then shows its answer, so the views never run ahead of it. */
+	async change(item: WorkItem, run: (source: TaskSource) => Promise<Batch>): Promise<void> {
+		const feed = this.#feedOf(item.key);
+		this.#accept(feed, await run(feed.source));
+	}
+
+	async createItem(team: Key, title: string, description: string): Promise<Key | null> {
+		const feed = this.#feedOf(team);
+		const batch = await feed.source.createItem(team, title, description);
+		this.#accept(feed, batch);
+		return batch.items?.[0]?.key ?? null;
+	}
+
+	#accept(feed: Feed, batch: Batch) {
+		if (this.#stopped) return;
+		for (const { key } of batch.items ?? []) feed.changed.add(key);
+		for (const key of batch.removedItems ?? []) feed.changed.add(key);
+		this.#pending.push(batch);
+		this.#commit();
+		// Should storage fail, the next sync brings the change again.
+		void feed.cache?.apply(batch).catch(() => {});
 	}
 
 	async #open() {
@@ -103,7 +155,7 @@ export class Workspace {
 			const cache = source.persist ? await Cache.open(connectionId(connection)) : null;
 			const cached = await cache?.read().catch(() => null);
 			if (cached) this.#pending.push(cached.batch);
-			feeds.push({ source, cache, meta: cached?.meta ?? null, pausedUntil: 0 });
+			feeds.push({ source, cache, meta: cached?.meta ?? null, pausedUntil: 0, changed: new Set() });
 		}
 		if (this.#stopped) return;
 		this.#feeds = feeds;
@@ -176,9 +228,15 @@ export class Workspace {
 		const full = forceFull || !feed.meta || startedAt - feed.meta.fullSyncAt > FULL_SYNC_MS;
 		const seen = new Set<Key>();
 		const writes: Promise<void>[] = [];
+		feed.changed.clear();
 
-		const { cursor, missing } = await feed.source.pull(full ? null : feed.meta!.cursor, (batch) => {
+		const { cursor, missing } = await feed.source.pull(full ? null : feed.meta!.cursor, (pulled) => {
 			if (this.#stopped) return;
+			const batch = {
+				...pulled,
+				items: pulled.items?.filter((item) => !feed.changed.has(item.key)),
+				removedItems: pulled.removedItems?.filter((key) => !feed.changed.has(key))
+			};
 			if (full)
 				for (const name of COLLECTIONS) for (const row of batch[name] ?? []) seen.add(row.key);
 			this.#pending.push(batch);
@@ -187,6 +245,7 @@ export class Workspace {
 		});
 		if (this.#stopped) return [];
 		this.#commit();
+		for (const key of feed.changed) seen.add(key);
 
 		// Where loading failed, a row we did not see may well still exist.
 		const loaded = COLLECTIONS.filter((name) => !missing.some((part) => part.collection === name));

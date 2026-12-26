@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { applyFilters, groupRuns, NO_FILTERS, readFilters, writeFilters } from './filters.ts';
+import { applyFilters, groupRuns, NO_FILTERS, NOBODY, readFilters, writeFilters } from './filters.ts';
 import type { Filters } from './filters.ts';
 import { aRun, anItem } from './testing.ts';
 
@@ -67,6 +67,20 @@ describe('applyFilters', () => {
 		expect(keys({ people: ['helper'] })).toEqual(['ran']);
 		expect(keys({ people: ['us'] })).toEqual(['ran']);
 	});
+	test('finds work that nobody has taken, not even an agent', () => {
+		const free = anItem({ key: 'free' });
+		const taken = anItem({ key: 'taken', assignees: ['p'] });
+		const delegated = anItem({ key: 'delegated', delegates: ['bot'] });
+		const running = anItem({ key: 'running' });
+		const found = applyFilters(
+			[free, taken, delegated, running],
+			groupRuns([aRun({ item: 'running' })]),
+			{ ...NO_FILTERS, people: [NOBODY] },
+			0
+		);
+		expect(found).toEqual([free]);
+	});
+
 	test('splits by agent involvement', () => {
 		expect(keys({ involvement: 'agent' })).toEqual(['delegated', 'ran']);
 		expect(keys({ involvement: 'human' })).toEqual(['mine', 'recent']);

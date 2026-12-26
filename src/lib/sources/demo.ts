@@ -1,17 +1,22 @@
-import type {
-	AgentRun,
-	Comment,
-	Connection,
-	Health,
-	Key,
-	Milestone,
-	Person,
-	Project,
-	RunStatus,
-	Status,
-	StatusSpan,
-	WorkItem
+import {
+	STATUSES,
+	type AgentRun,
+	type Choices,
+	type Comment,
+	type Connection,
+	type Details,
+	type Health,
+	type Key,
+	type Milestone,
+	type Person,
+	type Project,
+	type PullRequest,
+	type RunStatus,
+	type Status,
+	type StatusSpan,
+	type WorkItem
 } from '../model.ts';
+import { parsePullUrl } from '../pulls.ts';
 import type { Batch, PullResult, TaskSource } from './types.ts';
 
 const HOUR = 60 * 60 * 1000;
@@ -21,8 +26,8 @@ export const DEMO_CONNECTION: Connection = {
 	provider: 'demo',
 	workspaceId: 'demo',
 	workspaceName: 'Demo workspace',
-	viewerId: 'demo',
-	viewerName: 'You'
+	viewerId: 'Amara',
+	viewerName: 'Amara'
 };
 
 /** An ordinary account, which the team uses for its bot. */
@@ -124,6 +129,21 @@ function random(seed: number) {
 		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 	};
+}
+
+function demoPulls(i: number, repository: string, status: Status): PullRequest[] {
+	const states: Partial<Record<Status, PullRequest['state'][]>> = {
+		in_progress: ['draft', null],
+		in_review: ['open', 'approved', 'changes_requested'],
+		done: ['merged']
+	};
+	const options = states[status];
+	const state = options?.[i % options.length];
+	if (!state) return [];
+	const link = parsePullUrl(
+		`https://git.example.com/acme/${repository.toLowerCase()}/pull/${400 + i}`
+	)!;
+	return [{ ...link, title: 'The change for this item', state, checks: null }];
 }
 
 export function demoData(now: number, count = 180): Required<Omit<Batch, 'removedItems'>> {
@@ -233,6 +253,8 @@ export function demoData(now: number, count = 180): Required<Omit<Batch, 'remove
 			projects: project ? [project] : [],
 			milestone: plan.length ? pick(plan).key : null,
 			labels: next() < 0.7 ? [pick(LABELS)] : [],
+			pullRequests: demoPulls(i, team.name, status),
+			autoLink: `${team.id}-${100 + i}`.toLowerCase(),
 			createdAt: history[0].from,
 			updatedAt: lastChange,
 			startedAt: work?.from ?? null,
@@ -324,9 +346,111 @@ export class DemoSource implements TaskSource {
 	readonly persist = false;
 
 	readonly #data = demoData(Date.now());
+	readonly #items = new Map(this.#data.items.map((item) => [item.key, item]));
+	readonly #people = this.#data.people.filter((person) => person.kind === 'human');
+	/** What the visitor wrote. Gone with the next visit. */
+	readonly #written = new Map<Key, { description?: string; comments: Comment[] }>();
 
-	async comments(key: Key): Promise<Comment[]> {
-		return demoComments(this.#data, key);
+	#writtenOn(key: Key) {
+		const written = this.#written.get(key) ?? { comments: [] };
+		this.#written.set(key, written);
+		return written;
+	}
+
+	#change(key: Key, fields: Partial<WorkItem>): Batch {
+		const item = { ...this.#items.get(key)!, ...fields, updatedAt: Date.now() };
+		this.#items.set(key, item);
+		return { items: [item] };
+	}
+
+	async details(key: Key): Promise<Details> {
+		const { description, comments } = this.#writtenOn(key);
+		return {
+			description: description ?? 'This is where the description of the task goes.',
+			comments: [...demoComments(this.#data, key), ...comments]
+		};
+	}
+
+	async choices(key: Key): Promise<Choices> {
+		const item = this.#items.get(key)!;
+		return {
+			statuses: STATUSES.map(({ id }) => ({ id, name: STATUS_NAMES[id], status: id })),
+			status: item.status,
+			assignees: this.#people.map((person) => ({ id: person.key, person })),
+			assigned: item.assignees,
+			several: true
+		};
+	}
+
+	async comment(key: Key, body: string): Promise<Comment> {
+		const me = `demo:${DEMO_CONNECTION.viewerId}`;
+		const { comments } = this.#writtenOn(key);
+		const comment: Comment = {
+			key: `${key}/written-${comments.length}`,
+			author: this.#people.find((person) => person.key === me)!,
+			body,
+			url: '#',
+			createdAt: Date.now()
+		};
+		comments.push(comment);
+		return comment;
+	}
+
+	async setStatus(key: Key, choice: string): Promise<Batch> {
+		const status = choice as Status;
+		const now = Date.now();
+		const history = this.#items
+			.get(key)!
+			.history.map((span) => (span.to === null ? { ...span, to: now } : span));
+		return this.#change(key, {
+			status,
+			statusName: STATUS_NAMES[status],
+			history: [...history, { status, from: now, to: null }],
+			closedAt: status === 'done' || status === 'canceled' ? now : null
+		});
+	}
+
+	async setAssignees(key: Key, _before: Key[], after: Key[]): Promise<Batch> {
+		return this.#change(key, { assignees: after });
+	}
+
+	async linkPullRequest(key: Key, url: string): Promise<Batch> {
+		const link = { ...parsePullUrl(url)!, title: url, state: null, checks: null };
+		return this.#change(key, {
+			pullRequests: [...this.#items.get(key)!.pullRequests, link]
+		});
+	}
+
+	async createItem(team: Key, title: string, description: string): Promise<Batch> {
+		const now = Date.now();
+		const identifier = `${team.slice('demo:'.length)}-${100 + this.#items.size}`;
+		const key = `demo:${identifier}`;
+		this.#writtenOn(key).description = description;
+		return this.#change(key, {
+			key,
+			provider: 'demo',
+			identifier,
+			title,
+			url: '',
+			status: 'backlog',
+			statusName: STATUS_NAMES.backlog,
+			priority: 0,
+			estimate: null,
+			assignees: [],
+			delegates: [],
+			team,
+			projects: [],
+			milestone: null,
+			labels: [],
+			pullRequests: [],
+			autoLink: identifier.toLowerCase(),
+			createdAt: now,
+			startedAt: null,
+			closedAt: null,
+			dueAt: null,
+			history: [{ status: 'backlog', from: now, to: null }],
+			links: []
+		});
 	}
 
 	async pull(cursor: string | null, emit: (batch: Batch) => void): Promise<PullResult> {

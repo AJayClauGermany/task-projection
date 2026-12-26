@@ -18,13 +18,13 @@
 			name: 'API key',
 			url: 'https://linear.app/settings/account/security',
 			page: 'Security & access',
-			note: 'Read access is enough.'
+			note: 'Read access is enough to look around. Changing things needs write access.'
 		},
 		github: {
 			name: 'access token',
 			url: 'https://github.com/settings/personal-access-tokens/new',
 			page: 'Fine-grained tokens',
-			note: 'Give it read access to Issues and Pull requests, and to Projects of your organization.'
+			note: 'Give it access to Issues and Pull requests, and to Projects of your organization: read to look around, write to change things.'
 		}
 	};
 
@@ -43,6 +43,13 @@
 				? ''
 				: ` in ${connection.workspaceName}`}.
 		</p>
+		{#if canUseOAuth}
+			<p class="hint">
+				Can it not change things?
+				<a href={resolve('/auth/[provider]', { provider })} data-sveltekit-reload>Log in again</a>
+				to renew what it may do.
+			</p>
+		{/if}
 		<form
 			method="POST"
 			action={resolve('/auth/logout')}
