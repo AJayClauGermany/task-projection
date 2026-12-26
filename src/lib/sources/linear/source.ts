@@ -15,6 +15,7 @@ import {
 	nextPage,
 	type Page
 } from '../common.ts';
+import { ISSUES_PER_PAGE } from './limits.ts';
 import {
 	linearKey,
 	toAgentRun,
@@ -197,7 +198,7 @@ export class LinearSource implements TaskSource {
 					]
 				};
 		let newest = since ?? historyStart;
-		const variables = { first: since ? 50 : 100, filter };
+		const variables = { first: since ? 50 : ISSUES_PER_PAGE, filter };
 		for await (const nodes of pages<LinearIssue>('issues', 'issues', variables)) {
 			for (const issue of nodes) if (issue.updatedAt > newest) newest = issue.updatedAt;
 			emit(this.#toBatch(nodes));
