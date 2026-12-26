@@ -36,7 +36,8 @@
 			/>
 		{/each}
 		<p class="hint">
-			Logins are kept only in encrypted cookies in this browser, and are only used to read.
+			Logins are kept only in encrypted cookies in this browser. They are used to read, and to make
+			the changes you ask for under your name.
 		</p>
 	{/if}
 

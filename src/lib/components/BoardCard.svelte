@@ -2,7 +2,9 @@
 	import type { KanbanCard } from '@svar-ui/svelte-kanban';
 	import type { AgentRun, Person, WorkItem } from '../model.ts';
 	import { PRIORITY_LABEL } from '../model.ts';
+	import { mainPull } from '../pulls.ts';
 	import PersonTag from './PersonTag.svelte';
+	import PullBadge from './PullBadge.svelte';
 	import RunBadge from './RunBadge.svelte';
 
 	let { card }: { card: KanbanCard } = $props();
@@ -10,6 +12,7 @@
 	const { item, run, assignees, agents } = $derived(
 		card as unknown as { item: WorkItem; run?: AgentRun; assignees: Person[]; agents: Person[] }
 	);
+	const pull = $derived(mainPull(item.pullRequests));
 </script>
 
 <div class="card" data-item={item.key}>
@@ -21,6 +24,7 @@
 	<PersonTag people={assignees} />
 	{#if agents.length}<PersonTag people={agents} />{/if}
 	{#if run}<RunBadge status={run.status} />{/if}
+	{#if pull}<PullBadge {pull} />{/if}
 </div>
 
 <style>

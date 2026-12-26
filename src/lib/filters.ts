@@ -15,6 +15,9 @@ export type Range = (typeof RANGES)[number];
 export const rangeLabel = (days: number) => (days > 31 ? `${days / 7} weeks` : `${days} days`);
 export type Involvement = 'all' | 'agent' | 'human';
 
+/** Stands for a person in the filter: work that nobody has taken yet. */
+export const NOBODY = 'nobody';
+
 export interface Filters {
 	text: string;
 	sources: Provider[];
@@ -124,6 +127,7 @@ export function applyFilters(
 		}
 		if (people.size) {
 			const involved =
+				(people.has(NOBODY) && !item.assignees.length && !hasAgent(item, runs)) ||
 				item.assignees.some((key) => people.has(key)) ||
 				item.delegates.some((key) => people.has(key)) ||
 				runs.get(item.key)?.some((run) => people.has(run.agent));

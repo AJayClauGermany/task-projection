@@ -2,6 +2,7 @@
 	import { Button, RichSelect, Segmented, Text } from '@svar-ui/svelte-core';
 	import {
 		NO_FILTERS,
+		NOBODY,
 		rangeLabel,
 		RANGES,
 		type Filters,
@@ -62,7 +63,10 @@
 			for (const key of [...item.assignees, ...item.delegates]) involved.add(key);
 		}
 		for (const run of tables.runs.values()) involved.add(run.agent);
-		return options([...tables.people.values()].filter(({ key }) => involved.has(key)));
+		return [
+			{ id: NOBODY, label: 'Unassigned' },
+			...options([...tables.people.values()].filter(({ key }) => involved.has(key)))
+		];
 	});
 	const labels = $derived.by(() => {
 		const names = new Set<string>(filters.labels);

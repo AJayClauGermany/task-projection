@@ -22,6 +22,7 @@
 	import ItemBoard from './ItemBoard.svelte';
 	import ItemDetail from './ItemDetail.svelte';
 	import ItemList from './ItemList.svelte';
+	import NewItem from './NewItem.svelte';
 	import Overview from './Overview.svelte';
 	import People from './People.svelte';
 	import SavedViewBar from './SavedViewBar.svelte';
@@ -62,6 +63,7 @@
 	let tab = $state(readTab(page.url.searchParams));
 	let filters = $state.raw(readFilters(page.url.searchParams));
 	let selected = $state<Key | null>(null);
+	let creating = $state(false);
 
 	const query = $derived.by(() => {
 		const params = writeFilters(filters);
@@ -118,11 +120,6 @@
 	const identify = (person: Person): Person =>
 		tables.people.get(unified.aliases.get(person.key) ?? person.key) ??
 		(bots.has(person) ? { ...person, kind: 'agent' } : person);
-	const mentionable = $derived(
-		[...workspace.tables.people.values()].filter(
-			(person) => selectedItem && person.key.startsWith(`${selectedItem.provider}:`)
-		)
-	);
 
 	$effect(() => {
 		// The start page no longer sees a login, so it offers new ones.
@@ -146,6 +143,16 @@
 				{/if}
 			</p>
 			<div class="actions">
+				<Button
+					type="primary"
+					disabled={!tables.teams.size}
+					onclick={() => {
+						selected = null;
+						creating = true;
+					}}
+				>
+					New item
+				</Button>
 				<Button onclick={() => workspace.sync({ full: true })} disabled={workspace.syncing}>
 					Reload all
 				</Button>
@@ -235,11 +242,21 @@
 				runs={runs.get(selectedItem.key) ?? []}
 				copies={unified.copies.get(selectedItem.key) ?? []}
 				{tables}
-				loadComments={(item) => workspace.comments(item)}
-				{mentionable}
+				{workspace}
+				accounts={[...workspace.tables.people.values()]}
 				{identify}
 				now={workspace.now}
 				onclose={() => (selected = null)}
+			/>
+		{:else if creating}
+			<NewItem
+				{tables}
+				team={filters.teams[0]}
+				create={async (team, title, description) => {
+					selected = await workspace.createItem(team, title, description);
+					creating = false;
+				}}
+				onclose={() => (creating = false)}
 			/>
 		{/if}
 	</div>

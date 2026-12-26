@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Batch } from '../types.ts';
-import { RateLimitError, SignedOutError } from '../types.ts';
+import { ForbiddenError, RateLimitError, SignedOutError } from '../types.ts';
 import { toStatus, toWorkItem, type LinearIssue } from './normalize.ts';
 import { LinearSource } from './source.ts';
 
@@ -12,6 +12,7 @@ const issue = (fields: Partial<LinearIssue> = {}): LinearIssue => ({
 	identifier: 'ENG-1',
 	title: 'Title',
 	url: 'https://linear.app/x/issue/ENG-1',
+	branchName: 'ada/eng-1-title',
 	priority: 2,
 	estimate: null,
 	dueDate: null,
@@ -30,6 +31,7 @@ const issue = (fields: Partial<LinearIssue> = {}): LinearIssue => ({
 	delegate: { id: 'bot' },
 	labels: { nodes: [{ name: 'Bug', color: '#f00' }] },
 	stateHistory: { nodes: [] },
+	attachments: { nodes: [] },
 	syncedWith: null,
 	...fields
 });
@@ -86,6 +88,29 @@ describe('normalize', () => {
 		const jira = { id: '10001', service: 'jira', metadata: null };
 		const item = toWorkItem(issue({ syncedWith: [synced, jira] }), new Map());
 		expect(item?.links).toEqual(['github:I_1', 'github:acme/web#7']);
+	});
+
+	test('finds pull requests among the attachments, with whatever is known about them', () => {
+		const attachment = (url: string, metadata: Record<string, unknown> | null) => ({
+			url,
+			title: 'Fix it',
+			metadata
+		});
+		const nodes = [
+			attachment('https://github.com/Acme/web/pull/8', { status: 'inReview' }),
+			attachment('https://github.com/Acme/web/pull/9', { status: 'open', draft: true }),
+			attachment('https://gitlab.com/acme/apps/api/-/merge_requests/3', { state: 'merged' }),
+			attachment('https://github.com/Acme/web/pull/10', null),
+			attachment('https://example.com/design', { status: 'open' })
+		];
+		const item = toWorkItem(issue({ attachments: { nodes } }), new Map());
+		expect(item?.pullRequests.map(({ label, state }) => [label, state])).toEqual([
+			['web#8', 'open'],
+			['web#9', 'draft'],
+			['api#3', 'merged'],
+			['web#10', null]
+		]);
+		expect(item?.autoLink).toBe('ada/eng-1-title');
 	});
 
 	test('drops deleted and abandoned issues but keeps archived finished ones', () => {
@@ -155,7 +180,12 @@ describe('LinearSource', () => {
 		calls.length = 0;
 		await source.pull(first.cursor, () => {});
 		expect(calls.map((call) => call.op)).toEqual(['issues', 'issues', 'agentSessions']);
-		expect(calls[0].variables.filter).toEqual({ updatedAt: { gte: newest } });
+		expect(calls[0].variables.filter).toEqual({
+			or: [
+				{ updatedAt: { gte: newest } },
+				{ attachments: { some: { updatedAt: { gte: newest } } } }
+			]
+		});
 	});
 
 	test('stops paging agent sessions at the ones it already has', async () => {
@@ -277,14 +307,105 @@ describe('LinearSource', () => {
 				comment('b', '2026-01-02T00:00:00.000Z', { user: { ...user, app: true } }),
 				comment('a', '2026-01-01T00:00:00.000Z', { user })
 			];
-			return Response.json({ data: { issue: { comments: { nodes } } } });
+			return Response.json({ data: { issue: { description: null, comments: { nodes } } } });
 		});
-		const comments = await new LinearSource(connection).comments('linear:i1');
+		const { comments, description } = await new LinearSource(connection).details('linear:i1');
+		expect(description).toBe('');
 		expect(comments.map(({ body, author }) => [body, author?.name, author?.kind])).toEqual([
 			['a', 'ada', 'human'],
 			['b', 'ada', 'agent'],
 			['c', 'Slack', 'agent']
 		]);
+	});
+
+	describe('changes', () => {
+		/** Answers every operation the same way and records what was asked. */
+		function answer(body: object, status = 200) {
+			const calls: [string, object][] = [];
+			vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+				calls.push([url, JSON.parse(String(init.body))]);
+				return Response.json(body, { status });
+			});
+			return calls;
+		}
+		const source = () => new LinearSource(connection);
+
+		test('send one named operation and return the item as it is now', async () => {
+			const updated = issue({ state: STARTED, assignee: null });
+			const calls = answer({ data: { issueUpdate: { success: true, issue: updated } } });
+			const batch = await source().setStatus('linear:i1', 's1');
+			expect(batch.items).toMatchObject([{ key: 'linear:i1', status: 'in_progress' }]);
+			await source().setAssignees('linear:i1', ['u1'], []);
+			await source().setAssignees('linear:i1', [], ['u2']);
+			expect(calls).toEqual([
+				['/api/linear/setStatus', { id: 'i1', state: 's1' }],
+				['/api/linear/assign', { id: 'i1', assignee: null }],
+				['/api/linear/assign', { id: 'i1', assignee: 'u2' }]
+			]);
+		});
+
+		test('mention people the way Linear understands', async () => {
+			const ada = { id: 'u1', url: 'https://linear.app/x/profiles/ada', displayName: 'ada' };
+			const calls = serve({ users: [[ada]] });
+			const linear = source();
+			await linear.pull(null, () => {});
+			const directory = fetch;
+			vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+				if (!url.endsWith('/comment')) return directory(url, init);
+				calls.push({ op: 'comment', variables: JSON.parse(String(init.body)) });
+				const comment = { id: 'c', body: '', url: '', createdAt: '2026-01-01T00:00:00Z' };
+				return Response.json({ data: { commentCreate: { success: true, comment } } });
+			});
+			await linear.comment('linear:i1', '@ada and @nobody, look at a@ada');
+			expect(calls.at(-1)?.variables.body).toBe(
+				'https://linear.app/x/profiles/ada and @nobody, look at a@ada'
+			);
+		});
+
+		test('fail loudly when Linear did not make them', async () => {
+			answer({ data: { issueUpdate: { success: false, issue: null } } });
+			await expect(source().setStatus('linear:i1', 's1')).rejects.toThrow('not accepted');
+			answer({ errors: [{ message: 'Invalid scope: `write` required' }] }, 400);
+			await expect(source().setStatus('linear:i1', 's1')).rejects.toBeInstanceOf(ForbiddenError);
+			answer({ errors: [{ message: 'Entity not found' }] }, 400);
+			await expect(source().setStatus('linear:i1', 's1')).rejects.not.toBeInstanceOf(
+				ForbiddenError
+			);
+		});
+
+		test('offer the workflow in order, and people but not apps', async () => {
+			const user = (id: string, fields: object = {}) => ({
+				id,
+				url: '',
+				displayName: id,
+				avatarUrl: null,
+				app: false,
+				active: true,
+				gitHubUserId: null,
+				...fields
+			});
+			const states = [
+				{ id: 'dup', name: 'Duplicate', type: 'duplicate', position: 0 },
+				{ id: 'done', name: 'Done', type: 'completed', position: 0 },
+				{ ...REVIEW, position: 2 },
+				{ ...STARTED, position: 1 }
+			];
+			const members = [user('u2'), user('u1'), user('bot', { app: true })];
+			answer({
+				data: {
+					viewer: user('u1'),
+					issue: {
+						state: { id: 's2' },
+						assignee: null,
+						team: { states: { nodes: states }, members: { nodes: members } }
+					}
+				}
+			});
+			const choices = await source().choices('linear:i1');
+			expect(choices.statuses.map(({ id }) => id)).toEqual(['s1', 's2', 'done']);
+			expect(choices).toMatchObject({ status: 's2', assigned: [], several: false });
+			expect(choices.assignees.map(({ id }) => id)).toEqual(['u1', 'u2']);
+		});
 	});
 
 	test('reports a lost login and rate limits as such', async () => {

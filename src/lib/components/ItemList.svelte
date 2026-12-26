@@ -2,8 +2,10 @@
 	import type { IColumnConfig } from '@svar-ui/svelte-grid';
 	import type { RunsByItem } from '../filters.ts';
 	import { day } from '../format.ts';
+	import { mainPull } from '../pulls.ts';
 	import {
 		PRIORITY_LABEL,
+		PULL_STATES,
 		STATUSES,
 		type Key,
 		type Tables,
@@ -11,6 +13,7 @@
 	} from '../model.ts';
 	import AgentCell from './cells/AgentCell.svelte';
 	import PersonCell from './cells/PersonCell.svelte';
+	import PullCell from './cells/PullCell.svelte';
 	import StatusCell from './cells/StatusCell.svelte';
 	import SortableGrid from './SortableGrid.svelte';
 
@@ -22,6 +25,7 @@
 	}
 	let { items, runs, tables, onopen }: Props = $props();
 
+	const PULL_ORDER = Object.keys(PULL_STATES);
 	/** Undefined sorts last. */
 	const names = (entries: { name: string }[]) =>
 		entries.map(({ name }) => name).join(', ') || undefined;
@@ -44,6 +48,7 @@
 		},
 		{ id: 'assignee', header: 'Assignee', width: 140, sort: true, cell: PersonCell },
 		{ id: 'agent', header: 'Agent', width: 200, sort: true, cell: AgentCell },
+		{ id: 'pull', header: 'Pull request', width: 160, sort: true, cell: PullCell },
 		{ id: 'team', header: 'Team', width: 110, sort: true },
 		{ id: 'project', header: 'Project', width: 150, sort: true },
 		{ id: 'dueAt', header: 'Due', width: 80, sort: true, template: date },
@@ -55,6 +60,7 @@
 			const run = runs.get(item.key)?.[0];
 			const people = (keys: Key[]) => keys.flatMap((key) => tables.people.get(key) ?? []);
 			const assignees = people(item.assignees);
+			const pullRequest = mainPull(item.pullRequests);
 			return {
 				id: item.key,
 				item,
@@ -67,6 +73,8 @@
 				assignee: names(assignees),
 				assigneePeople: assignees,
 				agent: names(people(item.delegates.length ? item.delegates : run ? [run.agent] : [])),
+				pull: pullRequest && PULL_ORDER.indexOf(pullRequest.state ?? 'open'),
+				pullRequest,
 				team: item.team ? tables.teams.get(item.team)?.name : undefined,
 				project: names(item.projects.flatMap((key) => tables.projects.get(key) ?? [])),
 				dueAt: item.dueAt,

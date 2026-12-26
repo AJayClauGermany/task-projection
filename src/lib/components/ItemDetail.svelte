@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { Button, SideArea } from '@svar-ui/svelte-core';
+	import { untrack } from 'svelte';
+	import { Button, RichSelect, SideArea } from '@svar-ui/svelte-core';
+	import type { Workspace } from '../client/workspace.svelte.ts';
 	import { dateTime, day, duration } from '../format.ts';
 	import { isOverdue, runTime, timeInProgress } from '../metrics.ts';
 	import {
@@ -7,14 +9,19 @@
 		PROVIDERS,
 		STATUS_LABEL,
 		type AgentRun,
-		type Comment,
+		type Choices,
+		type Details,
 		type Key,
 		type Person,
 		type Tables,
 		type WorkItem
 	} from '../model.ts';
+	import type { Batch, TaskSource } from '../sources/types.ts';
 	import Conversation from './Conversation.svelte';
+	import MultiSelect from './MultiSelect.svelte';
 	import PersonTag from './PersonTag.svelte';
+	import Problem from './Problem.svelte';
+	import PullRequests from './PullRequests.svelte';
 	import RunBadge from './RunBadge.svelte';
 	import StatusDot from './StatusDot.svelte';
 
@@ -24,8 +31,9 @@
 		/** The same item at other providers. */
 		copies: WorkItem[];
 		tables: Tables;
-		loadComments: (item: WorkItem) => Promise<Comment[]>;
-		mentionable: Person[];
+		workspace: Workspace;
+		/** Everyone at every provider, not merged. */
+		accounts: Person[];
 		identify: (person: Person) => Person;
 		now: number;
 		onclose: () => void;
@@ -35,13 +43,106 @@
 		runs,
 		copies,
 		tables,
-		loadComments,
-		mentionable,
+		workspace,
+		accounts,
 		identify,
 		now,
 		onclose
 	}: Props = $props();
 
+	/** Synced items share only some of their messages, so each side has its own conversation. */
+	const places = $derived([item, ...copies]);
+	let chosen = $state<Key | null>(null);
+	const place = $derived(places.find(({ key }) => key === chosen) ?? item);
+	const mentionable = $derived(
+		accounts.filter((person) => person.key.startsWith(`${place.provider}:`))
+	);
+
+	/** What was loaded, with its key: the panel stays open when another item is picked. */
+	let loaded = $state.raw<{ key: Key; details: Details | 'failed' } | null>(null);
+	let offered = $state.raw<{ key: Key; choices: Choices } | null>(null);
+	const details = $derived(loaded?.key === place.key ? loaded.details : 'loading');
+	/** Null while unknown. The item is then only shown. */
+	const choices = $derived(offered?.key === item.key ? offered.choices : null);
+
+	// The item object changes with every sync. Only a real change is a reason to load again.
+	let changes = $state(0);
+	const version = $derived(`${item.key} ${item.updatedAt} ${changes}`);
+	const placeVersion = $derived(`${place.key} ${place.updatedAt}`);
+	$effect(() => {
+		void placeVersion;
+		const current = untrack(() => place);
+		const { key } = current;
+		let outdated = false;
+		void workspace
+			.details(current)
+			.catch(() => 'failed' as const)
+			.then((details) => {
+				if (!outdated) loaded = { key, details };
+			});
+		return () => (outdated = true);
+	});
+	$effect(() => {
+		void version;
+		const current = untrack(() => item);
+		const { key } = current;
+		let outdated = false;
+		void workspace
+			.choices(current)
+			.then((choices) => {
+				if (!outdated) offered = { key, choices };
+			})
+			.catch(() => {});
+		return () => (outdated = true);
+	});
+
+	let saving = $state(false);
+	let failure = $state.raw<{ key: Key; error: unknown } | null>(null);
+
+	async function change(run: (source: TaskSource, key: Key) => Promise<Batch>) {
+		const current = item;
+		saving = true;
+		failure = null;
+		try {
+			await workspace.change(current, (source) => run(source, current.key));
+		} catch (error) {
+			failure = { key: current.key, error };
+		}
+		// Also after a failure, so that the controls go back to what is true.
+		changes += 1;
+		saving = false;
+	}
+
+	async function send(to: WorkItem, body: string) {
+		const comment = await workspace.comment(to, body);
+		// Shown right away. What the provider makes of it arrives with the next sync.
+		if (loaded?.key === to.key && loaded.details !== 'failed') {
+			const { key, details } = loaded;
+			loaded = { key, details: { ...details, comments: [...details.comments, comment] } };
+		}
+	}
+
+	const me = $derived(
+		workspace.connections
+			.filter(({ provider }) => provider === item.provider)
+			.map(({ provider, viewerId }) => `${provider}:${viewerId}`)[0]
+	);
+	const myself = $derived(choices?.assignees.find(({ person }) => person.key === me)?.id);
+	const assign = (after: string[]) => {
+		if (choices) {
+			const before = choices.assigned;
+			void change((source, key) => source.setAssignees(key, before, after));
+		}
+	};
+	const assignMe = () => {
+		if (choices && myself) assign(choices.several ? [...choices.assigned, myself] : [myself]);
+	};
+	const assignable = $derived(
+		(choices?.assignees ?? [])
+			.map(({ id, person }) => ({ id, label: identify(person).name }))
+			.sort((a, b) => a.label.localeCompare(b.label))
+	);
+	const NO_ONE = { id: '', label: 'Unassigned' };
 
 	const always = $derived({ from: 0, to: now });
 	const team = $derived(item.team ? tables.teams.get(item.team)?.name : null);
@@ -57,7 +158,17 @@
 </script>
 
 <SideArea>
-	<div class="detail" role="region" aria-label={item.identifier}>
+	<!-- Escape closes the panel, but not from inside a control, where a draft would be lost. -->
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<div
+		class="detail"
+		role="region"
+		aria-label={item.identifier}
+		onkeydown={(event) => {
+			const inControl = (event.target as Element).matches('input, textarea');
+			if (event.key === 'Escape' && inControl) event.stopPropagation();
+		}}
+	>
 		<div class="top">
 			<span>{item.identifier}</span>
 			{#each [item, ...copies].filter((entry) => entry.url) as { key, url, provider } (key)}
@@ -69,14 +180,58 @@
 
 		<dl>
 			<dt>Status</dt>
-			<dd><StatusDot status={item.status} name={item.statusName} /></dd>
+			<dd>
+				{#if choices?.statuses.length}
+					<RichSelect
+						options={choices.statuses.map(({ id, name }) => ({ id, label: name }))}
+						value={choices.status}
+						placeholder={item.statusName}
+						title="Status"
+						disabled={saving}
+						onchange={({ value }) => {
+							if (value !== choices.status)
+								void change((source, key) => source.setStatus(key, String(value)));
+						}}
+					/>
+				{:else}
+					<StatusDot status={item.status} name={item.statusName} />
+				{/if}
+			</dd>
 			<dt>{item.assignees.length > 1 ? 'Assignees' : 'Assignee'}</dt>
 			<dd class="people">
-				{#each people(item.assignees) as person (person.key)}
-					<PersonTag people={[person]} />
+				{#if choices?.assignees.length}
+					{#if choices.several}
+						<MultiSelect
+							options={assignable}
+							value={choices.assigned}
+							placeholder={NO_ONE.label}
+							title="Assignees"
+							onchange={assign}
+						/>
+					{:else}
+						<RichSelect
+							options={[NO_ONE, ...assignable]}
+							value={choices.assigned[0] ?? NO_ONE.id}
+							title="Assignee"
+							disabled={saving}
+							onchange={({ value }) => {
+								if (value !== (choices.assigned[0] ?? NO_ONE.id))
+									assign(value ? [String(value)] : []);
+							}}
+						/>
+					{/if}
+					{#if myself && !choices.assigned.includes(myself)}
+						<Button disabled={saving} onclick={assignMe}>
+							{choices.assigned.length && !choices.several ? 'Take over' : 'Assign to me'}
+						</Button>
+					{/if}
 				{:else}
-					<PersonTag people={[]} />
-				{/each}
+					{#each people(item.assignees) as person (person.key)}
+						<PersonTag people={[person]} />
+					{:else}
+						<PersonTag people={[]} />
+					{/each}
+				{/if}
 			</dd>
 			{#if item.delegates.length}
 				<dt>Delegated to</dt>
@@ -113,6 +268,23 @@
 			{/if}
 		</dl>
 
+		<Problem error={failure?.key === item.key ? failure.error : null} />
+
+		{#if typeof details !== 'string' && details.description}
+			<h3>Description</h3>
+			<p class="description">{details.description}</p>
+		{/if}
+
+		{#key item.key}
+			<PullRequests
+				{item}
+				{version}
+				{saving}
+				look={(url) => workspace.pullRequest(url)}
+				link={(url) => change((source, key) => source.linkPullRequest(key, url))}
+			/>
+		{/key}
+
 		{#if runs.length}
 			<h3>Agent sessions</h3>
 			{#each runs as run (run.key)}
@@ -133,7 +305,17 @@
 			{/each}
 		{/if}
 
-		<Conversation {item} load={loadComments} {mentionable} {identify} />
+		{#key item.key}
+			<Conversation
+				{places}
+				{place}
+				onplace={(key) => (chosen = key)}
+				comments={typeof details === 'string' ? details : details.comments}
+				{send}
+				{mentionable}
+				{identify}
+			/>
+		{/key}
 
 		{#if history.length}
 			<h3>History</h3>
@@ -209,6 +391,10 @@
 	}
 	article p {
 		margin-top: 4px;
+	}
+	.description {
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
 	}
 	ol {
 		margin: 0;

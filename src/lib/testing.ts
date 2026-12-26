@@ -17,6 +17,8 @@ export const anItem = (fields: Partial<WorkItem> = {}): WorkItem => ({
 	projects: [],
 	milestone: null,
 	labels: [],
+	pullRequests: [],
+	autoLink: null,
 	createdAt: 0,
 	updatedAt: 0,
 	startedAt: null,

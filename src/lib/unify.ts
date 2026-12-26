@@ -1,4 +1,5 @@
 import type { AgentRun, Key, Person, Tables, WorkItem } from './model.ts';
+import { mergePulls } from './pulls.ts';
 
 export interface Unified {
 	tables: Tables;
@@ -14,7 +15,8 @@ export interface Unified {
  * - People and items that several providers know are merged, so that nobody shows up twice and no work
  *   is counted twice. Only the providers' own links count; nothing is guessed from names. The side
  *   that knows of the link wins. For issues synced between Linear and GitHub that is Linear, which
- *   also has the richer planning data. Agent runs on the copy move to the item that stays.
+ *   also has the richer planning data. Agent runs and pull requests on the copy move to the item that
+ *   stays.
  * - Accounts the team marked as bots become agents. Being assigned to one is then a delegation, and
  *   its pull requests count as agent runs.
  */
@@ -37,14 +39,17 @@ export function unify(tables: Tables, isBot: (person: Person) => boolean = () =>
 	for (const item of tables.items.values()) {
 		if (aliases.has(item.key)) continue;
 		const assignees = item.assignees.map(current);
-		const delegates = [item, ...(copies.get(item.key) ?? [])].flatMap((copy) => [
+		const all = [item, ...(copies.get(item.key) ?? [])];
+		const delegates = all.flatMap((copy) => [
 			...copy.delegates.map(current),
 			...copy.assignees.map(current).filter((key) => agents.has(key))
 		]);
 		items.set(item.key, {
 			...item,
 			assignees: [...new Set(assignees)].filter((key) => !agents.has(key)),
-			delegates: [...new Set(delegates)]
+			delegates: [...new Set(delegates)],
+			// The copy is at GitHub, which knows more about its own pull requests.
+			pullRequests: mergePulls(all.map((copy) => copy.pullRequests))
 		});
 	}
 

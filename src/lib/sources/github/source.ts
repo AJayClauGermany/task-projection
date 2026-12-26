@@ -1,6 +1,8 @@
-import type { Comment, Connection, Key } from '../../model.ts';
+import type { Choices, Comment, Connection, Details, Key, PullRequest } from '../../model.ts';
+import { isOnGitHub } from '../../pulls.ts';
 import {
 	callProvider,
+	change,
 	COMMENTS,
 	HISTORY_MS,
 	nextPage,
@@ -17,12 +19,18 @@ import {
 import {
 	gitHubKey,
 	normalizeIssue,
+	toChoices,
 	toComment,
 	toProject,
+	toPullRequest,
+	type GitHubChangedIssue,
+	type GitHubChoices,
 	type GitHubComment,
 	type GitHubIssue,
 	type GitHubProject,
-	type GitHubRepository
+	type GitHubPullRequest,
+	type GitHubRepository,
+	type StatusChange
 } from './normalize.ts';
 
 /**
@@ -115,21 +123,94 @@ export class GitHubSource implements TaskSource {
 		return { cursor: JSON.stringify(next), missing };
 	}
 
-	async comments(item: Key): Promise<Comment[]> {
+	async details(item: Key): Promise<Details> {
 		const { data } = await callProvider<{
-			node: { comments: { nodes: (GitHubComment | null)[] } } | null;
-		}>('github', 'comments', {
-			id: item.slice(gitHubKey('').length),
-			last: COMMENTS
-		});
-		return (data.node?.comments.nodes ?? []).flatMap((comment) =>
-			comment ? [toComment(comment)] : []
+			node: { body: string; comments: { nodes: (GitHubComment | null)[] } } | null;
+		}>('github', 'details', { id: toId(item), last: COMMENTS });
+		return {
+			description: data.node?.body ?? '',
+			comments: (data.node?.comments.nodes ?? []).flatMap((comment) =>
+				comment ? [toComment(comment)] : []
+			)
+		};
+	}
+
+	async choices(item: Key): Promise<Choices> {
+		const { data, errors } = await callProvider<{ node: GitHubChoices | null }>(
+			'github',
+			'choices',
+			{ id: toId(item) }
 		);
+		if (!data.node) throw new Error(errors[0]?.message ?? 'Issue not found');
+		return toChoices(data.node);
+	}
+
+	async comment(item: Key, body: string): Promise<Comment> {
+		const { commentEdge } = await change<{ commentEdge: { node: GitHubComment } }>(
+			'github',
+			'comment',
+			{ id: toId(item), body }
+		);
+		return toComment(commentEdge.node);
+	}
+
+	async setStatus(item: Key, choice: string): Promise<Batch> {
+		const [operation, variables] = JSON.parse(choice) as StatusChange;
+		if (operation !== 'moveOnBoard') {
+			return this.#change(operation, { id: toId(item), ...variables });
+		}
+		// A move is about the entry on the board, which already stands for the issue.
+		const { projectV2Item } = await change<{ projectV2Item: { content: GitHubChangedIssue } }>(
+			'github',
+			operation,
+			variables
+		);
+		return toBatch(projectV2Item.content);
+	}
+
+	/** Only adds and removes the difference, so someone assigned in the meantime stays. */
+	async setAssignees(item: Key, before: string[], after: string[]): Promise<Batch> {
+		const id = toId(item);
+		const added = after.filter((person) => !before.includes(person));
+		const removed = before.filter((person) => !after.includes(person));
+		let batch: Batch = {};
+		for (const [operation, people] of [
+			['assign', added],
+			['unassign', removed]
+		] as const) {
+			if (!people.length) continue;
+			const { assignable } = await change<{ assignable: GitHubChangedIssue }>('github', operation, {
+				id,
+				people
+			});
+			batch = toBatch(assignable);
+		}
+		return batch;
+	}
+
+	async linkPullRequest(item: Key, url: string): Promise<Batch> {
+		const pull = await findPullRequest(url);
+		if (!pull) throw new Error('GitHub has no such pull request, or this login may not see it.');
+		return this.#change('linkPullRequest', { id: toId(item), pull: pull.id });
+	}
+
+	createItem(team: Key, title: string, description: string): Promise<Batch> {
+		return this.#change('create', { team: toId(team), title, description });
+	}
+
+	async pullRequest(url: string): Promise<PullRequest | null> {
+		const pull = await findPullRequest(url);
+		return pull && toPullRequest(pull);
+	}
+
+	async #change(operation: string, variables: object): Promise<Batch> {
+		const { issue } = await change<{ issue: GitHubChangedIssue }>('github', operation, variables);
+		return toBatch(issue);
 	}
 
 	/** Projects have no list of their own to ask for, so ask for those the loaded issues are in. */
 	async #pullProjects(keys: Set<Key>, emit: (batch: Batch) => void, problems: Set<string>) {
-		const ids = [...keys].map((key) => key.slice(gitHubKey('').length));
+		const ids = [...keys].map(toId);
 		for (let start = 0; start < ids.length; start += 100) {
 			const { data } = await callProvider<{ nodes: (GitHubProject | null)[] }>(
 				'github',
@@ -198,6 +279,24 @@ export class GitHubSource implements TaskSource {
 			more = after !== null;
 		}
 	}
+}
+
+const toId = (key: Key) => key.slice(gitHubKey('').length);
+
+function toBatch(issue: GitHubChangedIssue): Batch {
+	const { item, ...rest } = normalizeIssue(issue, issue.repository, Date.now());
+	return { items: [item], ...rest };
+}
+
+/** Null when it does not exist or this login may not read it. */
+async function findPullRequest(url: string): Promise<GitHubPullRequest | null> {
+	if (!isOnGitHub(url)) return null;
+	const { data } = await callProvider<{ resource: Partial<GitHubPullRequest> | null }>(
+		'github',
+		'pullRequest',
+		{ url }
+	);
+	return data.resource?.id ? (data.resource as GitHubPullRequest) : null;
 }
 
 const latestChange = (repository: ListedRepository) => repository.latest.nodes[0]?.updatedAt ?? '';

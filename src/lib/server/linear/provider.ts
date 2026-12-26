@@ -60,7 +60,8 @@ export const linear: ServerProvider = {
 			client_id: LINEAR_CLIENT_ID ?? '',
 			redirect_uri: redirectUri,
 			response_type: 'code',
-			scope: 'read',
+			// Narrower than `write`. The second covers issues with their attachments, new and existing.
+			scope: 'read,issues:create,comments:create',
 			state,
 			code_challenge: challenge,
 			code_challenge_method: 'S256'

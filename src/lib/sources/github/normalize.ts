@@ -1,15 +1,19 @@
 import type {
 	AgentRun,
+	Choices,
 	Comment,
 	Health,
 	Milestone,
 	Person,
 	Project,
+	PullRequest,
+	PullState,
 	RunStatus,
 	Status,
 	StatusSpan,
 	WorkItem
 } from '../../model.ts';
+import { parsePullUrl } from '../../pulls.ts';
 import {
 	endOfDay,
 	gitHubNumberKey,
@@ -43,8 +47,11 @@ export interface GitHubPullRequest {
 	createdAt: string;
 	updatedAt: string;
 	closedAt: string | null;
+	reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
 	/** Null when the account was deleted. */
 	author: GitHubActor | null;
+	/** Only asked for one pull request at a time, because it is slow. */
+	statusCheckRollup?: { state: string } | null;
 }
 
 export type GitHubEvent =
@@ -95,6 +102,43 @@ export interface GitHubIssue {
 	}> | null;
 	closedByPullRequestsReferences: Nodes<GitHubPullRequest> | null;
 	timelineItems: (Nodes<GitHubEvent> & { pageInfo: { hasPreviousPage: boolean } }) | null;
+}
+
+/** What a change answers with. */
+export interface GitHubChangedIssue extends GitHubIssue {
+	repository: GitHubRepository;
+}
+
+type GitHubAssignee = GitHubActor & { id: string };
+
+export interface GitHubChoices {
+	state: 'OPEN' | 'CLOSED';
+	stateReason: string | null;
+	viewerCanClose: boolean;
+	viewerCanReopen: boolean;
+	viewerCanAssign: boolean;
+	viewerCanSetStatus: boolean;
+	status: { id: string } | null;
+	assignedActors: Nodes<GitHubAssignee> | null;
+	suggestedActors: Nodes<GitHubAssignee> | null;
+	repository: {
+		planningStatuses: Nodes<{
+			id: string;
+			name: string;
+			category: { key: string; state: 'OPEN' | 'CLOSED' };
+		}> | null;
+	};
+	projectItems: Nodes<{
+		id: string;
+		project: {
+			id: string;
+			closed: boolean;
+			viewerCanUpdate: boolean;
+			/** Null without such a field, and empty when it is not a list of options. */
+			field: { id?: string; options?: { id: string; name: string }[] } | null;
+		} | null;
+		status: { name?: string | null; optionId?: string | null } | null;
+	}> | null;
 }
 
 export interface GitHubRepository {
@@ -216,6 +260,35 @@ function toAgentRun(
 	};
 }
 
+const CHECKS: Record<string, PullRequest['checks']> = {
+	SUCCESS: 'passing',
+	FAILURE: 'failing',
+	ERROR: 'failing',
+	PENDING: 'running',
+	EXPECTED: 'running'
+};
+
+export function toPullRequest(pull: GitHubPullRequest): PullRequest {
+	const review: Record<string, PullState> = {
+		APPROVED: 'approved',
+		CHANGES_REQUESTED: 'changes_requested'
+	};
+	return {
+		url: pull.url,
+		label: parsePullUrl(pull.url)?.label ?? `#${pull.number}`,
+		title: pull.title,
+		state:
+			pull.state === 'MERGED'
+				? 'merged'
+				: pull.state === 'CLOSED'
+					? 'closed'
+					: pull.isDraft
+						? 'draft'
+						: (review[pull.reviewDecision ?? ''] ?? 'open'),
+		checks: CHECKS[pull.statusCheckRollup?.state ?? ''] ?? null
+	};
+}
+
 const closedStatus = (reason: string | null): Status =>
 	reason === 'NOT_PLANNED' || reason === 'DUPLICATE' ? 'canceled' : 'done';
 
@@ -238,6 +311,16 @@ function fromPullRequests(pulls: GitHubPullRequest[]): Status | null {
 	const open = pulls.filter((pull) => pull.state === 'OPEN');
 	if (!open.length) return null;
 	return open.some((pull) => !pull.isDraft) ? 'in_review' : 'in_progress';
+}
+
+/** The project board that decides, for an issue that is on several. */
+function pickBoard<T extends { project: { closed: boolean } | null; status: Board['status'] }>(
+	items: Nodes<T> | null
+) {
+	const boards = list(items).flatMap(({ project, ...values }) =>
+		project && !project.closed ? [{ project: project as NonNullable<T['project']>, ...values }] : []
+	);
+	return { boards, board: boards.find((candidate) => candidate.status?.name) ?? boards[0] };
 }
 
 type Board = {
@@ -352,10 +435,7 @@ export function normalizeIssue(
 	now: number
 ): Normalized {
 	const pulls = list(issue.closedByPullRequestsReferences);
-	const boards = list(issue.projectItems).flatMap(({ project, ...values }) =>
-		project && !project.closed ? [{ project, ...values }] : []
-	);
-	const board = boards.find((candidate) => candidate.status?.name) ?? boards[0];
+	const { boards, board } = pickBoard(issue.projectItems);
 	const { status, name } = currentStatus(issue, board, pulls);
 	const history = toHistory(issue, board, pulls, status);
 
@@ -412,6 +492,8 @@ export function normalizeIssue(
 				name: label.name,
 				color: `#${label.color}`
 			})),
+			pullRequests: pulls.map(toPullRequest),
+			autoLink: `Closes ${repository.nameWithOwner}#${issue.number}`,
 			createdAt: Date.parse(issue.createdAt),
 			updatedAt: Date.parse(issue.updatedAt),
 			startedAt: history.find((span) => span.status === 'in_progress')?.from ?? null,
@@ -466,3 +548,88 @@ export const toComment = (comment: GitHubComment): Comment => ({
 	url: comment.url,
 	createdAt: Date.parse(comment.createdAt)
 });
+
+/** One way to change the status: the operation to run, and what it needs besides the issue. */
+export type StatusChange = [operation: string, variables: object];
+
+type StatusChoice = Choices['statuses'][number];
+const choice = (name: string, status: Status, change: StatusChange): StatusChoice => ({
+	id: JSON.stringify(change),
+	name,
+	status
+});
+
+/** Offers what decides the status in `currentStatus`: anything else would seem to have no effect. */
+function statusChoices(issue: GitHubChoices): Pick<Choices, 'statuses' | 'status'> {
+	const pick = (statuses: StatusChoice[], isCurrent: (choice: StatusChoice) => boolean) => ({
+		statuses: statuses.length > 1 ? statuses : [],
+		status: statuses.find(isCurrent)?.id ?? null
+	});
+
+	if (issue.status) {
+		const { id } = issue.status;
+		const planning = issue.viewerCanSetStatus ? list(issue.repository.planningStatuses) : [];
+		const statuses = planning
+			// Being a duplicate needs to say of what.
+			.filter((status) => status.category.key !== 'duplicate' || status.id === id)
+			.map((status) => {
+				const closed = status.category.key === 'completed' ? 'done' : 'canceled';
+				return choice(
+					status.name,
+					status.category.state === 'CLOSED' ? closed : fromCategory(status),
+					['setStatus', { status: status.id }]
+				);
+			});
+		const current = JSON.stringify(['setStatus', { status: id }]);
+		return pick(statuses, (candidate) => candidate.id === current);
+	}
+
+	const closing = [
+		choice('Closed', 'done', ['close', { reason: 'COMPLETED' }]),
+		choice('Closed as not planned', 'canceled', ['close', { reason: 'NOT_PLANNED' }])
+	];
+	if (issue.state === 'CLOSED') {
+		// Where it lands on the board again is only known once it is open.
+		const open = issue.viewerCanReopen ? [choice('Open', 'backlog', ['reopen', {}])] : [];
+		const now = closedStatus(issue.stateReason);
+		const current = closing.filter((candidate) => candidate.status === now);
+		return pick([...open, ...current], (candidate) => candidate.status === now);
+	}
+
+	const { board } = pickBoard(issue.projectItems);
+	const { id: field, options = [] } = board?.project.field ?? {};
+	const columns =
+		board && field && board.project.viewerCanUpdate
+			? options.map((option) =>
+					choice(option.name, statusFromName(option.name) ?? 'backlog', [
+						'moveOnBoard',
+						{ project: board.project.id, item: board.id, field, option: option.id }
+					])
+				)
+			: [];
+	const open = columns.length ? columns : [choice('Open', 'backlog', ['reopen', {}])];
+	const column = options.findIndex((option) => option.id === board?.status?.optionId);
+	const current = columns.length ? columns[column] : open[0];
+	return pick(
+		[...open, ...(issue.viewerCanClose ? closing : [])],
+		(candidate) => candidate === current
+	);
+}
+
+export function toChoices(issue: GitHubChoices): Choices {
+	const toAssignees = (actors: Nodes<GitHubAssignee> | null) =>
+		list(actors).flatMap((actor) => {
+			const person = toPerson(actor);
+			return person ? [{ id: actor.id, person }] : [];
+		});
+	const assigned = toAssignees(issue.assignedActors);
+	const all = [...assigned, ...toAssignees(issue.suggestedActors)];
+	return {
+		...statusChoices(issue),
+		assignees: issue.viewerCanAssign
+			? [...new Map(all.map((entry) => [entry.person.key, entry])).values()]
+			: [],
+		assigned: assigned.map(({ id }) => id),
+		several: true
+	};
+}

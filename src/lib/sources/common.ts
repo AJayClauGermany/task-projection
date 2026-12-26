@@ -1,5 +1,5 @@
 import { PROVIDERS, type AccountProvider, type Status } from '../model.ts';
-import { RateLimitError, SignedOutError } from './types.ts';
+import { ForbiddenError, RateLimitError, SignedOutError } from './types.ts';
 
 /** How far back a full load goes for finished items and agent runs. */
 export const HISTORY_MS = 90 * 24 * 60 * 60 * 1000;
@@ -51,8 +51,38 @@ export async function callProvider<T>(
 		throw new RateLimitError((seconds > 0 ? seconds : 60) * 1000);
 	}
 	if (response.status >= 500) throw new ProviderDownError(`${label}: ${reason}`);
-	if (!response.ok || !body?.data) throw new Error(`${label}: ${reason}`);
+	if (!response.ok || !body?.data) throw failure(label, reason, errors, response.status);
 	return { data: body.data, errors };
+}
+
+/** Linear answers missing scopes and GitHub missing permissions in several ways. */
+function failure(label: string, reason: string, errors: GraphQLError[], status = 200) {
+	const forbidden =
+		status === 403 ||
+		errors.some((e) => e.type === 'FORBIDDEN' || e.extensions?.code === 'FORBIDDEN') ||
+		/\bscopes?\b|not accessible/i.test(reason);
+	return new (forbidden ? ForbiddenError : Error)(`${label}: ${reason}`);
+}
+
+/**
+ * Runs an operation that writes, and returns its payload. Errors next to a payload are only about
+ * parts of the answer that this login may not read: the change itself was made.
+ */
+export async function change<T>(
+	provider: AccountProvider,
+	operation: string,
+	variables: object
+): Promise<T> {
+	const { data, errors } = await callProvider<Record<string, (T & { success?: boolean }) | null>>(
+		provider,
+		operation,
+		variables
+	);
+	const [payload] = Object.values(data);
+	const made = payload?.success ?? Object.values(payload ?? {}).some((value) => value !== null);
+	if (payload && made) return payload;
+	const reason = errors[0]?.message ?? 'The change was not accepted';
+	throw failure(PROVIDERS[provider].label, reason, errors);
 }
 
 export function startOfDay(date: string | null | undefined): number | null {

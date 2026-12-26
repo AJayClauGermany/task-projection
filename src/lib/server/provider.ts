@@ -43,7 +43,8 @@ export interface ServerProvider {
 
 	/**
 	 * The only documents the server will send. The browser picks one by name, so a script running in
-	 * the page can never use the stored credentials to write.
+	 * the page can never do more with the stored credentials than what is listed here. That includes
+	 * writing, so a change belongs here only if it is easy to undo at the provider: nothing deletes.
 	 */
 	readonly operations: Readonly<Record<string, string>>;
 	query(credentials: Credentials, document: string, variables: unknown): Promise<Response>;

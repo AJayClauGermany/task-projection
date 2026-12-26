@@ -1,15 +1,20 @@
 import type {
 	AgentRun,
+	Choices,
 	Comment,
 	Health,
 	Milestone,
 	Person,
 	Project,
+	PullRequest,
+	PullState,
 	RunStatus,
 	Status,
 	StatusSpan,
 	WorkItem
 } from '../../model.ts';
+import { STATUSES } from '../../model.ts';
+import { parsePullUrl } from '../../pulls.ts';
 import { endOfDay, gitHubNumberKey, isReviewName, startOfDay } from '../common.ts';
 
 export interface LinearState {
@@ -25,6 +30,7 @@ export interface LinearIssue {
 	identifier: string;
 	title: string;
 	url: string;
+	branchName: string;
 	priority: number;
 	estimate: number | null;
 	dueDate: string | null;
@@ -45,6 +51,7 @@ export interface LinearIssue {
 	stateHistory: {
 		nodes: { stateId: string; startedAt: string; endedAt: string | null }[];
 	};
+	attachments: { nodes: LinearAttachment[] };
 	syncedWith:
 		| {
 				/** For GitHub, the issue's node ID. */
@@ -59,8 +66,29 @@ export interface LinearIssue {
 		| null;
 }
 
+export interface LinearAttachment {
+	url: string;
+	title: string;
+	/** Linear does not document what its Git integrations put here, so nothing is taken for granted. */
+	metadata: Record<string, unknown> | null;
+}
+
+export interface LinearChoices {
+	viewer: LinearUser;
+	issue: {
+		state: { id: string };
+		assignee: LinearUser | null;
+		team: {
+			states: { nodes: (LinearState & { position: number })[] };
+			members: { nodes: LinearUser[] };
+		};
+	};
+}
+
 export interface LinearUser {
 	id: string;
+	/** Of the profile. In a text, Linear turns it into a mention. */
+	url: string;
 	displayName: string;
 	avatarUrl: string | null;
 	app: boolean;
@@ -183,6 +211,8 @@ export function toWorkItem(
 		projects: refKeys(issue.project),
 		milestone: refKey(issue.projectMilestone),
 		labels: issue.labels.nodes,
+		pullRequests: issue.attachments.nodes.flatMap(toPullRequest),
+		autoLink: issue.branchName,
 		createdAt: Date.parse(issue.createdAt),
 		updatedAt: Date.parse(issue.updatedAt),
 		startedAt: time(issue.startedAt),
@@ -191,6 +221,34 @@ export function toWorkItem(
 		history,
 		links: gitHubLinks(issue)
 	};
+}
+
+const PULL_STATE: Record<string, PullState> = {
+	draft: 'draft',
+	open: 'open',
+	opened: 'open',
+	inreview: 'open',
+	reviewrequested: 'open',
+	changesrequested: 'changes_requested',
+	approved: 'approved',
+	merged: 'merged',
+	closed: 'closed'
+};
+
+/** Pull requests are attachments like any other link. Those of a connected Git host have a status. */
+function toPullRequest({ url, title, metadata }: LinearAttachment): PullRequest[] {
+	const pull = parsePullUrl(url);
+	if (!pull) return [];
+	const name = String(metadata?.status ?? metadata?.state ?? '');
+	const state = PULL_STATE[name.toLowerCase().replace(/[^a-z]/g, '')] ?? null;
+	return [
+		{
+			...pull,
+			title,
+			state: state === 'open' && metadata?.draft === true ? 'draft' : state,
+			checks: null
+		}
+	];
 }
 
 /** By number as well as by ID, because GitHub has two formats of node ID for the same issue. */
@@ -292,5 +350,26 @@ export function toComment(comment: LinearComment): Comment {
 		body: comment.body,
 		url: comment.url,
 		createdAt: Date.parse(comment.createdAt)
+	};
+}
+
+export function toChoices({ viewer, issue }: LinearChoices): Choices {
+	const order = (state: LinearState) => STATUSES.findIndex(({ id }) => id === toStatus(state));
+	const people = [viewer, ...(issue.assignee ? [issue.assignee] : []), ...issue.team.members.nodes];
+	// Linear assigns people. Apps get work delegated to them instead.
+	const assignable = people.filter((user) => !user.app && user.active);
+	return {
+		statuses: issue.team.states.nodes
+			// Being a duplicate needs to say of what.
+			.filter((state) => state.type !== 'duplicate' || state.id === issue.state.id)
+			.sort((a, b) => order(a) - order(b) || a.position - b.position)
+			.map((state) => ({ id: state.id, name: state.name, status: toStatus(state) })),
+		status: issue.state.id,
+		assignees: [...new Map(assignable.map((user) => [user.id, user])).values()].map((user) => ({
+			id: user.id,
+			person: toPerson(user)
+		})),
+		assigned: issue.assignee ? [issue.assignee.id] : [],
+		several: false
 	};
 }
